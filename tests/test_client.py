@@ -1,0 +1,177 @@
+import asyncio
+import time
+
+import aiohttp
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from pytest_aiohttp import AiohttpServer
+
+from crawler.client import AsyncCrawler
+
+DELAY = 0.2
+
+
+class ConcurrencyTracker:
+    def __init__(self) -> None:
+        self.active = 0
+        self.max_active = 0
+
+
+def make_app(tracker: ConcurrencyTracker) -> web.Application:
+    async def ok(request: web.Request) -> web.Response:
+        return web.Response(text=f"hello from {request.path_qs}")
+
+    async def not_found(request: web.Request) -> web.Response:
+        return web.Response(status=404)
+
+    async def server_error(request: web.Request) -> web.Response:
+        return web.Response(status=500)
+
+    async def slow(request: web.Request) -> web.Response:
+        await asyncio.sleep(1)
+        return web.Response(text="too late")
+
+    async def delayed(request: web.Request) -> web.Response:
+        tracker.active += 1
+        tracker.max_active = max(tracker.max_active, tracker.active)
+        try:
+            await asyncio.sleep(DELAY)
+        finally:
+            tracker.active -= 1
+        return web.Response(text="delayed")
+
+    app = web.Application()
+    app.add_routes(
+        [
+            web.get("/ok", ok),
+            web.get("/404", not_found),
+            web.get("/500", server_error),
+            web.get("/slow", slow),
+            web.get("/delayed", delayed),
+        ]
+    )
+    return app
+
+
+@pytest.fixture
+def tracker() -> ConcurrencyTracker:
+    return ConcurrencyTracker()
+
+
+@pytest.fixture
+async def server(aiohttp_server: AiohttpServer, tracker: ConcurrencyTracker) -> TestServer:
+    return await aiohttp_server(make_app(tracker))
+
+
+def url(server: TestServer, path: str) -> str:
+    return str(server.make_url(path))
+
+
+async def test_fetch_url_returns_body(server: TestServer) -> None:
+    async with AsyncCrawler() as crawler:
+        assert await crawler.fetch_url(url(server, "/ok")) == "hello from /ok"
+
+
+@pytest.mark.parametrize("status", [404, 500])
+async def test_fetch_url_raises_on_http_error(server: TestServer, status: int) -> None:
+    async with AsyncCrawler() as crawler:
+        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+            await crawler.fetch_url(url(server, f"/{status}"))
+    assert exc_info.value.status == status
+
+
+async def test_fetch_url_raises_on_unreachable_host(unused_tcp_port: int) -> None:
+    async with AsyncCrawler() as crawler:
+        with pytest.raises(aiohttp.ClientConnectorError):
+            await crawler.fetch_url(f"http://127.0.0.1:{unused_tcp_port}/")
+
+
+async def test_fetch_url_raises_on_timeout(server: TestServer) -> None:
+    async with AsyncCrawler(read_timeout=0.1) as crawler:
+        with pytest.raises(TimeoutError):
+            await crawler.fetch_url(url(server, "/slow"))
+
+
+async def test_fetch_urls_skips_failed_urls(server: TestServer, unused_tcp_port: int) -> None:
+    good = [url(server, "/ok?1"), url(server, "/ok?2")]
+    bad = [
+        url(server, "/404"),
+        url(server, "/500"),
+        url(server, "/slow"),
+        f"http://127.0.0.1:{unused_tcp_port}/",
+    ]
+
+    async with AsyncCrawler(read_timeout=0.1) as crawler:
+        results = await crawler.fetch_urls(good + bad)
+
+    assert results == {
+        good[0]: "hello from /ok?1",
+        good[1]: "hello from /ok?2",
+    }
+
+
+async def test_fetch_urls_empty_list() -> None:
+    async with AsyncCrawler() as crawler:
+        assert await crawler.fetch_urls([]) == {}
+
+
+async def test_fetch_urls_deduplicates(server: TestServer, tracker: ConcurrencyTracker) -> None:
+    target = url(server, "/delayed")
+    async with AsyncCrawler() as crawler:
+        results = await crawler.fetch_urls([target, target, target])
+
+    assert results == {target: "delayed"}
+    assert tracker.max_active == 1
+
+
+async def test_concurrency_is_limited(server: TestServer, tracker: ConcurrencyTracker) -> None:
+    urls = [url(server, f"/delayed?{i}") for i in range(10)]
+    async with AsyncCrawler(max_concurrent=3) as crawler:
+        results = await crawler.fetch_urls(urls)
+
+    assert len(results) == 10
+    assert tracker.max_active == 3
+
+
+async def test_parallel_is_faster_than_sequential(server: TestServer) -> None:
+    urls = [url(server, f"/delayed?{i}") for i in range(5)]
+
+    async with AsyncCrawler(max_concurrent=5) as crawler:
+        start = time.perf_counter()
+        for u in urls:
+            await crawler.fetch_url(u)
+        sequential = time.perf_counter() - start
+
+        start = time.perf_counter()
+        await crawler.fetch_urls(urls)
+        parallel = time.perf_counter() - start
+
+    assert sequential >= len(urls) * DELAY
+    assert parallel < sequential / 2
+
+
+async def test_manual_close_without_context_manager(server: TestServer) -> None:
+    crawler = AsyncCrawler()
+    try:
+        assert await crawler.fetch_url(url(server, "/ok")) == "hello from /ok"
+    finally:
+        await crawler.close()
+
+
+async def test_close_is_idempotent() -> None:
+    crawler = AsyncCrawler()
+    await crawler.close()
+    await crawler.close()
+
+
+async def test_fetch_after_close_raises(server: TestServer) -> None:
+    crawler = AsyncCrawler()
+    await crawler.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await crawler.fetch_url(url(server, "/ok"))
+
+
+def test_invalid_max_concurrent() -> None:
+    with pytest.raises(ValueError, match="max_concurrent"):
+        AsyncCrawler(max_concurrent=0)
