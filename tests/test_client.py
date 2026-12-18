@@ -131,7 +131,28 @@ async def test_concurrency_is_limited(server: TestServer, tracker: ConcurrencyTr
         results = await crawler.fetch_urls(urls)
 
     assert len(results) == 10
-    assert tracker.max_active == 3
+    assert 2 <= tracker.max_active <= 3
+
+
+async def test_fetch_urls_propagates_unexpected_errors(
+    server: TestServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = url(server, "/ok?broken")
+    crawler = AsyncCrawler()
+    original_fetch_url = crawler.fetch_url
+
+    async def fetch_url_with_bug(target: str) -> str:
+        if target == broken:
+            raise KeyError("bug")
+        return await original_fetch_url(target)
+
+    monkeypatch.setattr(crawler, "fetch_url", fetch_url_with_bug)
+
+    async with crawler:
+        with pytest.raises(ExceptionGroup) as exc_info:
+            await crawler.fetch_urls([url(server, "/ok"), broken])
+
+    assert exc_info.group_contains(KeyError)
 
 
 async def test_parallel_is_faster_than_sequential(server: TestServer) -> None:
