@@ -109,7 +109,7 @@ async def test_failed_extractor_gives_partial_result(
     assert page["images"] == []
     assert page["title"] == "Demo page"
     assert page["links"] == ["https://a.com/about", "https://other.com/x"]
-    assert "Extractor 'images' failed" in caplog.text
+    assert f"Extractor 'images' failed for {BASE}" in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -186,6 +186,18 @@ def test_text_skips_script_style_and_title(parser: HTMLParser) -> None:
     assert "Demo page" not in text
 
 
+@pytest.mark.parametrize("selector", [None, "#main"])
+def test_text_excludes_script_and_style(parser: HTMLParser, selector: str | None) -> None:
+    soup = soup_of(
+        '<body><div id="main"><p>visible</p>'
+        "<script>var x=1</script><style>.a { color: red }</style></div></body>"
+    )
+    text = parser.extract_text(soup, selector)
+    assert text == "visible"
+    assert "var x" not in text
+    assert "color" not in text
+
+
 def test_text_collapses_whitespace(parser: HTMLParser) -> None:
     soup = soup_of("<p>  a \n\n\t b  </p><div>c</div>")
     assert parser.extract_text(soup) == "a b c"
@@ -258,6 +270,16 @@ def test_table_with_headers(parser: HTMLParser) -> None:
     assert parser.extract_tables(soup) == [
         {"headers": ["Name", "Age"], "rows": [["Ann", "30"], ["Bob", "25"]]}
     ]
+
+
+def test_table_headers_after_empty_first_row(parser: HTMLParser) -> None:
+    soup = soup_of("<table><tr><td> </td></tr><tr><th>Name</th></tr><tr><td>Ann</td></tr></table>")
+    assert parser.extract_tables(soup) == [TableData(headers=["Name"], rows=[["Ann"]])]
+
+
+def test_table_th_row_after_data_is_not_header(parser: HTMLParser) -> None:
+    soup = soup_of("<table><tr><td>Ann</td></tr><tr><th>Total</th></tr></table>")
+    assert parser.extract_tables(soup) == [TableData(headers=[], rows=[["Ann"], ["Total"]])]
 
 
 def test_table_without_headers(parser: HTMLParser) -> None:

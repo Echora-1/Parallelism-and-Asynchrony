@@ -114,24 +114,28 @@ class HTMLParser:
             return page
 
         errors = page["errors"]
-        page["links"] = self._safe("links", lambda: self.extract_links(soup, url), [], errors)
+        page["links"] = self._safe("links", url, lambda: self.extract_links(soup, url), [], errors)
         page["metadata"] = self._safe(
-            "metadata", lambda: self.extract_metadata(soup), page["metadata"], errors
+            "metadata", url, lambda: self.extract_metadata(soup), page["metadata"], errors
         )
         page["title"] = page["metadata"]["title"]
-        page["text"] = self._safe("text", lambda: self.extract_text(soup), "", errors)
-        page["images"] = self._safe("images", lambda: self.extract_images(soup, url), [], errors)
-        page["headings"] = self._safe("headings", lambda: self.extract_headings(soup), [], errors)
-        page["tables"] = self._safe("tables", lambda: self.extract_tables(soup), [], errors)
-        page["lists"] = self._safe("lists", lambda: self.extract_lists(soup), [], errors)
+        page["text"] = self._safe("text", url, lambda: self.extract_text(soup), "", errors)
+        page["images"] = self._safe(
+            "images", url, lambda: self.extract_images(soup, url), [], errors
+        )
+        page["headings"] = self._safe(
+            "headings", url, lambda: self.extract_headings(soup), [], errors
+        )
+        page["tables"] = self._safe("tables", url, lambda: self.extract_tables(soup), [], errors)
+        page["lists"] = self._safe("lists", url, lambda: self.extract_lists(soup), [], errors)
         return page
 
     @staticmethod
-    def _safe[T](name: str, func: Callable[[], T], default: T, errors: list[str]) -> T:
+    def _safe[T](name: str, url: str, func: Callable[[], T], default: T, errors: list[str]) -> T:
         try:
             return func()
         except Exception as e:
-            logger.warning("Extractor %r failed", name, exc_info=True)
+            logger.warning("Extractor %r failed for %s", name, url, exc_info=True)
             errors.append(f"{name}: {type(e).__name__}: {e}")
             return default
 
@@ -208,12 +212,12 @@ class HTMLParser:
         for table in soup.select("table"):
             rows: list[list[str]] = []
             headers: list[str] = []
-            for i, tr in enumerate(table.select(_TABLE_ROWS)):
+            for tr in table.select(_TABLE_ROWS):
                 cells = tr.select(":scope > th, :scope > td")
                 values = [_clean(cell.get_text(" ", strip=True)) for cell in cells]
                 if not any(values):
                     continue
-                if i == 0 and all(cell.name == "th" for cell in cells):
+                if not headers and not rows and all(cell.name == "th" for cell in cells):
                     headers = values
                 else:
                     rows.append(values)
