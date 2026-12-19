@@ -53,16 +53,21 @@ def summarize(page: ParsedPage) -> dict[str, Any]:
     return summary
 
 
+def _is_skipped(page: ParsedPage) -> bool:
+    return any(error.startswith("content-type:") for error in page["errors"])
+
+
 def _status(page: ParsedPage) -> str:
     if not page["errors"]:
         return "OK"
-    if any(error.startswith("content-type:") for error in page["errors"]):
+    if _is_skipped(page):
         return "пропущено (не HTML)"
     return "частично: " + ", ".join(error.split(":")[0] for error in page["errors"])
 
 
 def print_stats(results: dict[str, ParsedPage | None]) -> None:
-    parsed = [page for page in results.values() if page is not None]
+    loaded = [page for page in results.values() if page is not None]
+    parsed = [page for page in loaded if not _is_skipped(page)]
     width = max(len(url) for url in results)
 
     print(f"\n  {'URL':<{width}}  {'текст':>8}  {'ссылки':>6}  {'картинки':>8}  статус")
@@ -78,7 +83,9 @@ def print_stats(results: dict[str, ParsedPage | None]) -> None:
 
     total_links = sum(len(page["links"]) for page in parsed)
     total_text = sum(len(page["text"]) for page in parsed)
-    print(f"\n  Загружено и разобрано: {len(parsed)}/{len(results)}")
+    print(f"\n  Ответ получен:         {len(loaded)}/{len(results)}")
+    print(f"  Разобрано:             {len(parsed)}/{len(results)}")
+    print(f"  Пропущено (не HTML):   {len(loaded) - len(parsed)}")
     print(f"  Всего ссылок:          {total_links}")
     print(f"  Всего текста:          {total_text} символов")
     if parsed:
