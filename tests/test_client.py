@@ -8,7 +8,7 @@ from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
 from crawler.client import AsyncCrawler
-from crawler.parser import HTMLParser, ParsedPage
+from crawler.parser import HTMLParser, ParsedPage, empty_page
 
 DELAY = 0.2
 
@@ -238,25 +238,29 @@ async def test_fetch_and_parse_resolves_links_after_redirect(server: TestServer)
         page = await crawler.fetch_and_parse(original)
 
     assert page["url"] == original
-    assert url(server, "/section/next") in page["links"]
+    assert page["links"] == [url(server, "/section/next"), url(server, "/root")]
 
 
 async def test_fetch_and_parse_skips_non_html(server: TestServer) -> None:
+    target = url(server, "/api")
     async with AsyncCrawler() as crawler:
-        page = await crawler.fetch_and_parse(url(server, "/api"))
+        page = await crawler.fetch_and_parse(target)
 
-    assert page["errors"] == ["content-type: application/json"]
-    assert page["title"] is None
-    assert page["text"] == ""
+    expected = empty_page(target)
+    expected["errors"] = ["content-type: application/json"]
+    assert page == expected
 
 
 async def test_fetch_and_parse_does_not_download_non_html_body(server: TestServer) -> None:
+    target = url(server, "/video")
     async with AsyncCrawler() as crawler:
         start = time.perf_counter()
-        page = await crawler.fetch_and_parse(url(server, "/video"))
+        page = await crawler.fetch_and_parse(target)
         elapsed = time.perf_counter() - start
 
-    assert page["errors"] == ["content-type: video/mp4"]
+    expected = empty_page(target)
+    expected["errors"] = ["content-type: video/mp4"]
+    assert page == expected
     assert elapsed < 0.5
 
 
