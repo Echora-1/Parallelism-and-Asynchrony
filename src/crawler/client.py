@@ -19,6 +19,13 @@ class FetchResult(NamedTuple):
     content_type: str
 
 
+class UnsupportedContentTypeError(Exception):
+    def __init__(self, url: str, content_type: str) -> None:
+        super().__init__(f"Unsupported content type {content_type!r} for {url}")
+        self.url = url
+        self.content_type = content_type
+
+
 class AsyncCrawler:
     def __init__(
         self,
@@ -67,18 +74,19 @@ class AsyncCrawler:
         return result.text
 
     async def fetch_and_parse(self, url: str) -> ParsedPage:
-        result = await self._fetch(url)
-        if result.content_type not in HTML_CONTENT_TYPES:
-            logger.warning("Not HTML (%s): %s", result.content_type, url)
+        try:
+            result = await self._fetch(url, allowed_types=HTML_CONTENT_TYPES)
+        except UnsupportedContentTypeError as e:
+            logger.warning("Not HTML (%s): %s", e.content_type, url)
             page = empty_page(url)
-            page["errors"].append(f"content-type: {result.content_type}")
+            page["errors"].append(f"content-type: {e.content_type}")
             return page
 
         page = await self._parser.parse_html(result.text, result.final_url)
         page["url"] = url
         return page
 
-    async def _fetch(self, url: str) -> FetchResult:
+    async def _fetch(self, url: str, *, allowed_types: frozenset[str] | None = None) -> FetchResult:
         session = self._get_session()
         async with self._semaphore:
             logger.info("Fetching %s", url)
@@ -86,9 +94,11 @@ class AsyncCrawler:
             try:
                 async with session.get(url) as resp:
                     resp.raise_for_status()
+                    content_type = resp.content_type
+                    if allowed_types is not None and content_type not in allowed_types:
+                        raise UnsupportedContentTypeError(url, content_type)
                     text = await resp.text(errors="replace")
                     final_url = str(resp.url)
-                    content_type = resp.content_type
             except aiohttp.ClientResponseError as e:
                 logger.warning("HTTP %d for %s: %s", e.status, url, e.message)
                 raise

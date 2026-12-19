@@ -55,6 +55,14 @@ def make_app(tracker: ConcurrencyTracker) -> web.Application:
     async def json_api(request: web.Request) -> web.Response:
         return web.json_response({"title": "not html"})
 
+    async def big_file(request: web.Request) -> web.StreamResponse:
+        resp = web.StreamResponse(headers={"Content-Type": "video/mp4"})
+        await resp.prepare(request)
+        await resp.write(b"\x00" * 1024)
+        await asyncio.sleep(1)
+        await resp.write(b"\x00" * 1024)
+        return resp
+
     app = web.Application()
     app.add_routes(
         [
@@ -66,6 +74,7 @@ def make_app(tracker: ConcurrencyTracker) -> web.Application:
             web.get("/section/page", page),
             web.get("/redirect", redirect),
             web.get("/api", json_api),
+            web.get("/video", big_file),
         ]
     )
     return app
@@ -239,6 +248,21 @@ async def test_fetch_and_parse_skips_non_html(server: TestServer) -> None:
     assert page["errors"] == ["content-type: application/json"]
     assert page["title"] is None
     assert page["text"] == ""
+
+
+async def test_fetch_and_parse_does_not_download_non_html_body(server: TestServer) -> None:
+    async with AsyncCrawler() as crawler:
+        start = time.perf_counter()
+        page = await crawler.fetch_and_parse(url(server, "/video"))
+        elapsed = time.perf_counter() - start
+
+    assert page["errors"] == ["content-type: video/mp4"]
+    assert elapsed < 0.5
+
+
+async def test_fetch_url_still_downloads_any_content_type(server: TestServer) -> None:
+    async with AsyncCrawler() as crawler:
+        assert await crawler.fetch_url(url(server, "/api")) == '{"title": "not html"}'
 
 
 @pytest.mark.parametrize("status", [404, 500])
