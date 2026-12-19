@@ -8,8 +8,13 @@ from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
 from crawler.client import AsyncCrawler
+from crawler.parser import HTMLParser, ParsedPage
 
 DELAY = 0.2
+
+PAGE_HTML = """<html><head><title>Test page</title></head>
+<body><h1>Hello</h1><a href="next">next</a><a href="/root">root</a>
+<img src="pic.png" alt="pic"></body></html>"""
 
 
 class ConcurrencyTracker:
@@ -41,6 +46,15 @@ def make_app(tracker: ConcurrencyTracker) -> web.Application:
             tracker.active -= 1
         return web.Response(text="delayed")
 
+    async def page(request: web.Request) -> web.Response:
+        return web.Response(text=PAGE_HTML, content_type="text/html")
+
+    async def redirect(request: web.Request) -> web.Response:
+        raise web.HTTPFound("/section/page")
+
+    async def json_api(request: web.Request) -> web.Response:
+        return web.json_response({"title": "not html"})
+
     app = web.Application()
     app.add_routes(
         [
@@ -49,6 +63,9 @@ def make_app(tracker: ConcurrencyTracker) -> web.Application:
             web.get("/500", server_error),
             web.get("/slow", slow),
             web.get("/delayed", delayed),
+            web.get("/section/page", page),
+            web.get("/redirect", redirect),
+            web.get("/api", json_api),
         ]
     )
     return app
@@ -191,6 +208,58 @@ async def test_fetch_after_close_raises(server: TestServer) -> None:
     await crawler.close()
     with pytest.raises(RuntimeError, match="closed"):
         await crawler.fetch_url(url(server, "/ok"))
+
+
+async def test_fetch_and_parse(server: TestServer) -> None:
+    target = url(server, "/section/page")
+    async with AsyncCrawler() as crawler:
+        page = await crawler.fetch_and_parse(target)
+
+    assert page["url"] == target
+    assert page["title"] == "Test page"
+    assert page["text"] == "Hello next root"
+    assert page["links"] == [url(server, "/section/next"), url(server, "/root")]
+    assert page["images"] == [{"src": url(server, "/section/pic.png"), "alt": "pic"}]
+    assert page["errors"] == []
+
+
+async def test_fetch_and_parse_resolves_links_after_redirect(server: TestServer) -> None:
+    original = url(server, "/redirect")
+    async with AsyncCrawler() as crawler:
+        page = await crawler.fetch_and_parse(original)
+
+    assert page["url"] == original
+    assert url(server, "/section/next") in page["links"]
+
+
+async def test_fetch_and_parse_skips_non_html(server: TestServer) -> None:
+    async with AsyncCrawler() as crawler:
+        page = await crawler.fetch_and_parse(url(server, "/api"))
+
+    assert page["errors"] == ["content-type: application/json"]
+    assert page["title"] is None
+    assert page["text"] == ""
+
+
+@pytest.mark.parametrize("status", [404, 500])
+async def test_fetch_and_parse_raises_on_http_error(server: TestServer, status: int) -> None:
+    async with AsyncCrawler() as crawler:
+        with pytest.raises(aiohttp.ClientResponseError):
+            await crawler.fetch_and_parse(url(server, f"/{status}"))
+
+
+async def test_fetch_and_parse_uses_injected_parser(server: TestServer) -> None:
+    calls: list[tuple[str, str]] = []
+
+    class RecordingParser(HTMLParser):
+        async def parse_html(self, html: str, url: str) -> ParsedPage:
+            calls.append((html, url))
+            return await super().parse_html(html, url)
+
+    async with AsyncCrawler(parser=RecordingParser()) as crawler:
+        await crawler.fetch_and_parse(url(server, "/redirect"))
+
+    assert calls == [(PAGE_HTML, url(server, "/section/page"))]
 
 
 def test_invalid_max_concurrent() -> None:
