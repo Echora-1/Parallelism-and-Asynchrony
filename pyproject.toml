@@ -56,3 +56,6 @@ testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra --strict-markers"
+markers = [
+    "allows_internal_errors: test deliberately injects a bug; skip the failed_urls bug check",
+]
