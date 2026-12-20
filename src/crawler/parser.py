@@ -2,13 +2,13 @@ import asyncio
 import logging
 from collections.abc import Callable
 from typing import TypedDict
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup, Tag
 
-logger = logging.getLogger(__name__)
+from crawler.urls import normalize_url
 
-ALLOWED_SCHEMES = frozenset({"http", "https"})
+logger = logging.getLogger(__name__)
 
 _TABLE_ROWS = ":scope > tr, :scope > thead > tr, :scope > tbody > tr, :scope > tfoot > tr"
 
@@ -65,24 +65,6 @@ def empty_page(url: str) -> ParsedPage:
         lists=[],
         errors=[],
     )
-
-
-def _normalize_url(base: str, raw: str) -> str | None:
-    raw = raw.strip()
-    if not raw:
-        return None
-
-    try:
-        url, _fragment = urldefrag(urljoin(base, raw))
-        parsed = urlparse(url)
-        hostname = parsed.hostname
-    except ValueError:
-        logger.debug("Skipping unparsable URL %r (base %s)", raw, base)
-        return None
-
-    if parsed.scheme not in ALLOWED_SCHEMES or not hostname:
-        return None
-    return url
 
 
 def _attr(tag: Tag, name: str) -> str | None:
@@ -155,7 +137,7 @@ class HTMLParser:
             if href is None:
                 continue
 
-            url = _normalize_url(base_url, href)
+            url = normalize_url(href, base_url)
             if url is None:
                 continue
             if same_domain_only and urlparse(url).hostname != base_host:
@@ -193,7 +175,7 @@ class HTMLParser:
         images: list[ImageInfo] = []
         for tag in soup.select("img"):
             raw = _attr(tag, "src") or _attr(tag, "data-src")
-            src = _normalize_url(base_url, raw) if raw else None
+            src = normalize_url(raw, base_url) if raw else None
             if src is None:
                 continue
             images.append(ImageInfo(src=src, alt=_attr(tag, "alt")))
@@ -240,7 +222,7 @@ class HTMLParser:
         href = _attr(tag, "href") if tag is not None else None
         if href is None:
             return page_url
-        return _normalize_url(page_url, href) or page_url
+        return normalize_url(href, page_url) or page_url
 
     @staticmethod
     def _meta_content(soup: BeautifulSoup, selector: str) -> str | None:
