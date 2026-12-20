@@ -26,3 +26,6 @@ htmlcov/
 # OS / editor
 .DS_Store
 .zed/
+
+# Crawl demo output
+crawl_output/
