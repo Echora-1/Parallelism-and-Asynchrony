@@ -23,6 +23,7 @@ class CrawlerQueue:
         self._in_progress: set[str] = set()
         self._processed_urls: dict[str, Any] = {}
         self._failed_urls: dict[str, str] = {}
+        self._blocked_urls: set[str] = set()
         self._queue: asyncio.PriorityQueue[QueueItem] = asyncio.PriorityQueue()
         # Wakes get_next waiters: a URL was added or a page left the in-progress set.
         self._changed = asyncio.Event()
@@ -38,6 +39,10 @@ class CrawlerQueue:
     @property
     def failed_urls(self) -> Mapping[str, str]:
         return self._failed_urls
+
+    @property
+    def blocked_urls(self) -> Set[str]:
+        return self._blocked_urls
 
     def add_url(self, url: str, priority: int = 0, depth: int = 0) -> bool:
         normalized_url = normalize_url(url)
@@ -79,12 +84,17 @@ class CrawlerQueue:
         self._finish(url)
         self._failed_urls[url] = error
 
+    def mark_blocked(self, url: str) -> None:
+        self._finish(url)
+        self._blocked_urls.add(url)
+
     def get_stats(self) -> dict[str, int]:
         return {
             "queued": self._queue.qsize(),
             "in_progress": len(self._in_progress),
             "processed": len(self._processed_urls),
             "failed": len(self._failed_urls),
+            "blocked": len(self._blocked_urls),
             "total_seen": len(self._visited_urls),
         }
 

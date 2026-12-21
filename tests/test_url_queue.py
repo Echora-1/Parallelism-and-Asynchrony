@@ -7,7 +7,9 @@ from crawler.url_queue import CrawlerQueue
 
 def assert_invariant(q: CrawlerQueue) -> None:
     s = q.get_stats()
-    assert s["total_seen"] == s["queued"] + s["in_progress"] + s["processed"] + s["failed"]
+    assert s["total_seen"] == (
+        s["queued"] + s["in_progress"] + s["processed"] + s["failed"] + s["blocked"]
+    )
 
 
 async def take_url(q: CrawlerQueue) -> str:
@@ -180,6 +182,7 @@ async def test_stats_and_state_through_lifecycle() -> None:
         "in_progress": 0,
         "processed": 1,
         "failed": 1,
+        "blocked": 0,
         "total_seen": 3,
     }
     assert q.processed_urls == {ok: {"title": "OK"}}
@@ -187,7 +190,7 @@ async def test_stats_and_state_through_lifecycle() -> None:
     assert_invariant(q)
 
 
-@pytest.mark.parametrize("method", ["processed", "failed"])
+@pytest.mark.parametrize("method", ["processed", "failed", "blocked"])
 def test_mark_url_not_in_progress_raises(method: str) -> None:
     q = CrawlerQueue()
     q.add_url("https://a.com/x")  # в очереди, но не взят через get_next
@@ -195,5 +198,22 @@ def test_mark_url_not_in_progress_raises(method: str) -> None:
     with pytest.raises(ValueError, match="not in progress"):
         if method == "processed":
             q.mark_processed("https://a.com/x")
-        else:
+        elif method == "failed":
             q.mark_failed("https://a.com/x", "boom")
+        else:
+            q.mark_blocked("https://a.com/x")
+
+
+async def test_blocked_url_leaves_in_progress_and_is_counted() -> None:
+    q = CrawlerQueue()
+    q.add_url("https://a.com/private")
+    url = await take_url(q)
+
+    q.mark_blocked(url)
+
+    assert q.blocked_urls == {url}
+    assert q.get_stats()["blocked"] == 1
+    assert q.get_stats()["in_progress"] == 0
+    assert url not in q.failed_urls
+    assert_invariant(q)
+    assert await q.get_next() is None
