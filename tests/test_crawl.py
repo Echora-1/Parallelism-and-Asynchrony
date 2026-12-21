@@ -121,14 +121,15 @@ def assert_crawl_state_is_consistent(crawler: AsyncCrawler) -> None:
        должен это заметить, а не пройти зелёным.
     2. Инвариант состояния. Выбран вариант «ослабленный инвариант без skipped»:
        URL, до которых не дошёл бюджет max_pages, остаются в очереди (queued).
-       После обхода ничего не висит в работе, и каждый URL ровно в одном месте.
+       После обхода ничего не висит в работе, и каждый URL ровно в одном месте
+       (заблокированные robots.txt — отдельное место).
     """
     bugs = {u: r for u, r in crawler.failed_urls.items() if not is_expected_failure(r)}
     assert not bugs, f"internal errors recorded as failures: {bugs}"
 
     p = crawler.progress()
     assert p.in_progress == 0
-    assert p.processed + p.failed + p.queued == len(crawler.visited_urls)
+    assert p.processed + p.failed + p.blocked + p.queued == len(crawler.visited_urls)
 
 
 @pytest.fixture(autouse=True)
