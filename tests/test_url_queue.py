@@ -13,10 +13,9 @@ def assert_invariant(q: CrawlerQueue) -> None:
 
 
 async def take_url(q: CrawlerQueue) -> str:
-    """get_next() для тестов, где глубина не важна: URL или падение теста."""
-    item = await q.get_next()
-    assert item is not None
-    url, _depth = item
+    """get_next() для тестов: URL или падение теста, если очередь неожиданно пуста."""
+    url = await q.get_next()
+    assert url is not None
     return url
 
 
@@ -50,13 +49,16 @@ async def test_equal_priority_is_fifo() -> None:
 # --- глубина ---
 
 
-async def test_depth_is_returned_with_url() -> None:
+async def test_depth_of_url_in_progress() -> None:
     q = CrawlerQueue()
     q.add_url("https://a.com/start")
     q.add_url("https://a.com/child", depth=2)
 
-    assert await q.get_next() == ("https://a.com/start", 0)
-    assert await q.get_next() == ("https://a.com/child", 2)
+    start = await take_url(q)
+    child = await take_url(q)
+
+    assert (start, q.depth_of(start)) == ("https://a.com/start", 0)
+    assert (child, q.depth_of(child)) == ("https://a.com/child", 2)
 
 
 async def test_depth_does_not_affect_order() -> None:
@@ -85,7 +87,8 @@ async def test_duplicate_keeps_first_depth() -> None:
     q.add_url("https://a.com/x", depth=1)
     assert q.add_url("https://a.com/x", depth=0) is False
 
-    assert await q.get_next() == ("https://a.com/x", 1)
+    url = await take_url(q)
+    assert q.depth_of(url) == 1
 
 
 def test_invalid_url_is_rejected() -> None:
@@ -123,7 +126,8 @@ async def test_get_next_waits_for_links_from_in_progress_page() -> None:
     assert not waiter.done()
 
     q.add_url("https://a.com/found", depth=1)
-    assert await asyncio.wait_for(waiter, 1) == ("https://a.com/found", 1)
+    assert await asyncio.wait_for(waiter, 1) == "https://a.com/found"
+    assert q.depth_of("https://a.com/found") == 1
     q.mark_processed(page)
 
 
@@ -151,13 +155,13 @@ async def test_one_new_url_goes_to_exactly_one_waiter() -> None:
     q.add_url("https://a.com/only")
     await settle()
     done = [w for w in waiters if w.done()]
-    assert [w.result() for w in done] == [("https://a.com/only", 0)]
+    assert [w.result() for w in done] == ["https://a.com/only"]
 
     # второй ждущий получит None, когда закончатся обе страницы в работе
     q.mark_processed(page)
     q.mark_processed("https://a.com/only")
     results = await asyncio.wait_for(asyncio.gather(*waiters), 1)
-    assert sorted(results, key=str) == sorted([("https://a.com/only", 0), None], key=str)
+    assert sorted(results, key=str) == sorted(["https://a.com/only", None], key=str)
 
 
 # --- состояние и статистика ---
@@ -190,8 +194,8 @@ async def test_stats_and_state_through_lifecycle() -> None:
     assert_invariant(q)
 
 
-@pytest.mark.parametrize("method", ["processed", "failed", "blocked"])
-def test_mark_url_not_in_progress_raises(method: str) -> None:
+@pytest.mark.parametrize("method", ["processed", "failed", "blocked", "depth_of"])
+def test_url_not_in_progress_raises(method: str) -> None:
     q = CrawlerQueue()
     q.add_url("https://a.com/x")  # в очереди, но не взят через get_next
 
@@ -200,8 +204,20 @@ def test_mark_url_not_in_progress_raises(method: str) -> None:
             q.mark_processed("https://a.com/x")
         elif method == "failed":
             q.mark_failed("https://a.com/x", "boom")
-        else:
+        elif method == "blocked":
             q.mark_blocked("https://a.com/x")
+        else:
+            q.depth_of("https://a.com/x")
+
+
+async def test_depth_is_forgotten_after_url_is_finished() -> None:
+    q = CrawlerQueue()
+    q.add_url("https://a.com/x", depth=3)
+    url = await take_url(q)
+    q.mark_processed(url)
+
+    with pytest.raises(ValueError, match="not in progress"):
+        q.depth_of(url)
 
 
 async def test_blocked_url_leaves_in_progress_and_is_counted() -> None:

@@ -405,11 +405,10 @@ class AsyncCrawler:
     async def _crawl_worker(self, state: _CrawlState) -> None:
         while state.budget > 0:
             state.budget -= 1
-            item = await state.queue.get_next()
-            if item is None:
+            url = await state.queue.get_next()
+            if url is None:
                 return
-            url, depth = item
-            if not await self._crawl_page(state, url, depth):
+            if not await self._crawl_page(state, url, state.queue.depth_of(url)):
                 state.budget += 1  # a page blocked by robots.txt is not a fetched page
 
     async def _crawl_page(self, state: _CrawlState, url: str, depth: int) -> bool:

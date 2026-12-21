@@ -20,7 +20,8 @@ class CrawlerQueue:
     def __init__(self) -> None:
         self._seq = count()
         self._visited_urls: set[str] = set()
-        self._in_progress: set[str] = set()
+        # url -> depth: a URL's depth is needed only while it is being processed.
+        self._in_progress: dict[str, int] = {}
         self._processed_urls: dict[str, Any] = {}
         self._failed_urls: dict[str, str] = {}
         self._blocked_urls: set[str] = set()
@@ -61,7 +62,7 @@ class CrawlerQueue:
         self._changed.set()
         return True
 
-    async def get_next(self) -> tuple[str, int] | None:
+    async def get_next(self) -> str | None:
         while True:
             queue_size = self._queue.qsize()
             in_progress = len(self._in_progress)
@@ -73,8 +74,13 @@ class CrawlerQueue:
                 await self._changed.wait()
             else:
                 item = self._queue.get_nowait()
-                self._in_progress.add(item.url)
-                return item.url, item.depth
+                self._in_progress[item.url] = item.depth
+                return item.url
+
+    def depth_of(self, url: str) -> int:
+        if url not in self._in_progress:
+            raise ValueError(f"URL is not in progress: {url!r}")
+        return self._in_progress[url]
 
     def mark_processed(self, url: str, result: Any = None) -> None:
         self._finish(url)
@@ -101,5 +107,5 @@ class CrawlerQueue:
     def _finish(self, url: str) -> None:
         if url not in self._in_progress:
             raise ValueError(f"URL is not in progress: {url!r}")
-        self._in_progress.remove(url)
+        del self._in_progress[url]
         self._changed.set()
