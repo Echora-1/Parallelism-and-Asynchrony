@@ -187,7 +187,7 @@ async def test_fetch_once_uses_request_timeout(aiohttp_server: AiohttpServer) ->
 
     async with AsyncCrawler(total_timeout=5.0) as crawler:
         session = crawler._get_session()
-        with pytest.raises(TimeoutError):
+        with pytest.raises(RequestTimeoutError):
             await crawler._fetch_once(
                 session, url, "127.0.0.1", None, aiohttp.ClientTimeout(total=0.1)
             )

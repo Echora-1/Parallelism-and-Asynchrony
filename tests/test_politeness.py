@@ -16,13 +16,14 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
 from typing import Any, NamedTuple
 
-import aiohttp
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
 from crawler.client import AsyncCrawler, RobotsDisallowedError
+from crawler.errors import PermanentError, TransientError
+from crawler.retry import RetryStrategy
 
 LINKS: dict[str, list[str]] = {
     "/": ["/private/secret", "/a", "/b"],
@@ -295,7 +296,9 @@ async def test_robots_rules_use_primary_user_agent(server: TestServer, site: Sit
 
 async def test_retry_until_success(server: TestServer, site: Site) -> None:
     site.failures = 2
-    async with AsyncCrawler(max_retries=2, backoff_base=0.01) as crawler:
+    async with AsyncCrawler(
+        retry_strategy=RetryStrategy(max_retries=2, base_delay=0.01)
+    ) as crawler:
         assert await crawler.fetch_url(url(server, "/flaky")) == "finally ok"
 
     assert site.count("/flaky") == 3
@@ -303,8 +306,10 @@ async def test_retry_until_success(server: TestServer, site: Site) -> None:
 
 async def test_gives_up_after_max_retries(server: TestServer, site: Site) -> None:
     site.failures = 10
-    async with AsyncCrawler(max_retries=2, backoff_base=0.01) as crawler:
-        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+    async with AsyncCrawler(
+        retry_strategy=RetryStrategy(max_retries=2, base_delay=0.01)
+    ) as crawler:
+        with pytest.raises(TransientError) as exc_info:
             await crawler.fetch_url(url(server, "/flaky"))
 
     assert exc_info.value.status == 503
@@ -314,7 +319,7 @@ async def test_gives_up_after_max_retries(server: TestServer, site: Site) -> Non
 async def test_no_retries_by_default(server: TestServer, site: Site) -> None:
     site.failures = 1
     async with AsyncCrawler() as crawler:
-        with pytest.raises(aiohttp.ClientResponseError):
+        with pytest.raises(TransientError):
             await crawler.fetch_url(url(server, "/flaky"))
 
     assert site.count("/flaky") == 1
@@ -323,8 +328,10 @@ async def test_no_retries_by_default(server: TestServer, site: Site) -> None:
 @pytest.mark.parametrize("status", [400, 403, 404])
 async def test_client_errors_are_not_retried(server: TestServer, site: Site, status: int) -> None:
     site.failures, site.fail_status = 1, status
-    async with AsyncCrawler(max_retries=3, backoff_base=0.01) as crawler:
-        with pytest.raises(aiohttp.ClientResponseError):
+    async with AsyncCrawler(
+        retry_strategy=RetryStrategy(max_retries=3, base_delay=0.01)
+    ) as crawler:
+        with pytest.raises(PermanentError):
             await crawler.fetch_url(url(server, "/flaky"))
 
     assert site.count("/flaky") == 1
@@ -332,7 +339,9 @@ async def test_client_errors_are_not_retried(server: TestServer, site: Site, sta
 
 async def test_backoff_grows_exponentially(server: TestServer, site: Site) -> None:
     site.failures = 3
-    async with AsyncCrawler(max_retries=3, backoff_base=0.05) as crawler:
+    async with AsyncCrawler(
+        retry_strategy=RetryStrategy(max_retries=3, base_delay=0.05)
+    ) as crawler:
         await crawler.fetch_url(url(server, "/flaky"))
 
     expected = [0.05, 0.1, 0.2]
@@ -343,7 +352,9 @@ async def test_backoff_grows_exponentially(server: TestServer, site: Site) -> No
 async def test_retry_after_header_is_honoured(server: TestServer, site: Site) -> None:
     site.failures, site.fail_status = 1, 429
     site.fail_headers = {"Retry-After": "0.3"}
-    async with AsyncCrawler(max_retries=1, backoff_base=0.01) as crawler:
+    async with AsyncCrawler(
+        retry_strategy=RetryStrategy(max_retries=1, base_delay=0.01)
+    ) as crawler:
         await crawler.fetch_url(url(server, "/flaky"))
 
     assert gaps(site.times("/flaky"))[0] >= 0.3 - TOLERANCE
@@ -353,7 +364,9 @@ async def test_retry_after_is_capped(server: TestServer, site: Site) -> None:
     site.failures, site.fail_status = 1, 429
     site.fail_headers = {"Retry-After": "3600"}
     start = time.monotonic()
-    async with AsyncCrawler(max_retries=1, backoff_base=0.01, backoff_cap=0.1) as crawler:
+    async with AsyncCrawler(
+        retry_strategy=RetryStrategy(max_retries=1, base_delay=0.01, max_delay=0.1)
+    ) as crawler:
         await crawler.fetch_url(url(server, "/flaky"))
 
     assert time.monotonic() - start < 1
@@ -373,14 +386,18 @@ async def test_timeout_is_retried(aiohttp_server: AiohttpServer) -> None:
     app.router.add_get("/", slow_once)
     server = await aiohttp_server(app)
 
-    async with AsyncCrawler(read_timeout=0.1, max_retries=1, backoff_base=0.01) as crawler:
+    async with AsyncCrawler(
+        read_timeout=0.1, retry_strategy=RetryStrategy(max_retries=1, base_delay=0.01)
+    ) as crawler:
         assert await crawler.fetch_url(url(server, "/")) == "ok"
     assert calls == 2
 
 
 async def test_failed_page_in_crawl_is_retried(server: TestServer, site: Site) -> None:
     site.failures = 1
-    async with AsyncCrawler(max_depth=0, max_retries=1, backoff_base=0.01) as crawler:
+    async with AsyncCrawler(
+        max_depth=0, retry_strategy=RetryStrategy(max_retries=1, base_delay=0.01)
+    ) as crawler:
         results = await crawler.crawl([url(server, "/flaky")])
 
     # /flaky отдаёт text/plain: после успешного повтора это «не HTML», а не HTTP 503
@@ -398,9 +415,6 @@ async def test_failed_page_in_crawl_is_retried(server: TestServer, site: Site) -
         ({"requests_per_second": math.nan}, "requests_per_second"),
         ({"min_delay": -1}, "min_delay"),
         ({"jitter": math.inf}, "jitter"),
-        ({"max_retries": -1}, "max_retries"),
-        ({"backoff_base": -1}, "backoff_base"),
-        ({"backoff_cap": math.nan}, "backoff_cap"),
         ({"user_agent": ""}, "User-Agent"),
         ({"user_agent": "Bot\r\nX: 1"}, "control characters"),
     ],

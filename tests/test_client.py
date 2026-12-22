@@ -8,6 +8,13 @@ from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
 from crawler.client import AsyncCrawler
+from crawler.errors import (
+    CrawlerError,
+    NetworkError,
+    PermanentError,
+    RequestTimeoutError,
+    ServerError,
+)
 from crawler.parser import HTMLParser, ParsedPage, empty_page
 
 DELAY = 0.2
@@ -102,20 +109,23 @@ async def test_fetch_url_returns_body(server: TestServer) -> None:
 @pytest.mark.parametrize("status", [404, 500])
 async def test_fetch_url_raises_on_http_error(server: TestServer, status: int) -> None:
     async with AsyncCrawler() as crawler:
-        with pytest.raises(aiohttp.ClientResponseError) as exc_info:
+        with pytest.raises(CrawlerError) as exc_info:
             await crawler.fetch_url(url(server, f"/{status}"))
     assert exc_info.value.status == status
+    assert isinstance(exc_info.value, PermanentError if status == 404 else ServerError)
+    assert isinstance(exc_info.value.__cause__, aiohttp.ClientResponseError)
 
 
 async def test_fetch_url_raises_on_unreachable_host(unused_tcp_port: int) -> None:
     async with AsyncCrawler() as crawler:
-        with pytest.raises(aiohttp.ClientConnectorError):
+        with pytest.raises(NetworkError) as exc_info:
             await crawler.fetch_url(f"http://127.0.0.1:{unused_tcp_port}/")
+    assert isinstance(exc_info.value.__cause__, aiohttp.ClientConnectorError)
 
 
 async def test_fetch_url_raises_on_timeout(server: TestServer) -> None:
     async with AsyncCrawler(read_timeout=0.1) as crawler:
-        with pytest.raises(TimeoutError):
+        with pytest.raises(RequestTimeoutError):
             await crawler.fetch_url(url(server, "/slow"))
 
 
@@ -272,8 +282,9 @@ async def test_fetch_url_still_downloads_any_content_type(server: TestServer) ->
 @pytest.mark.parametrize("status", [404, 500])
 async def test_fetch_and_parse_raises_on_http_error(server: TestServer, status: int) -> None:
     async with AsyncCrawler() as crawler:
-        with pytest.raises(aiohttp.ClientResponseError):
+        with pytest.raises(CrawlerError) as exc_info:
             await crawler.fetch_and_parse(url(server, f"/{status}"))
+    assert exc_info.value.status == status
 
 
 async def test_fetch_and_parse_uses_injected_parser(server: TestServer) -> None:

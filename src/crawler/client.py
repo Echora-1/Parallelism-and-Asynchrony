@@ -3,6 +3,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from types import TracebackType
 from typing import NamedTuple, Self
@@ -10,21 +11,29 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from crawler.delays import backoff
-from crawler.errors import UnsupportedContentTypeError, parse_retry_after
+from crawler.circuit_breaker import CircuitBreaker
+from crawler.error_stats import ErrorStats
+from crawler.errors import (
+    CrawlerError,
+    PermanentError,
+    RequestTimeoutError,
+    UnsupportedContentTypeError,
+    classify,
+)
 from crawler.filters import URLFilter
 from crawler.parser import HTMLParser, ParsedPage, empty_page
 from crawler.rate_limiter import RateLimiter
 from crawler.rate_stats import RateStats
+from crawler.retry import GiveUpEvent, RetryEvent, RetryStrategy, SuccessEvent
 from crawler.robots import RobotsParser
 from crawler.semaphores import SemaphoreManager
+from crawler.timeouts import TimeoutEscalator
 from crawler.url_queue import CrawlerQueue
 from crawler.user_agents import UserAgentProvider
 
 logger = logging.getLogger(__name__)
 
 HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
-RETRYABLE_STATUSES = frozenset({429, 500, 502, 503, 504})
 DEFAULT_USER_AGENT = "AsyncCrawler/0.1"
 RATE_WINDOW_SEC = 10.0
 
@@ -87,22 +96,14 @@ class AsyncCrawler:
         jitter: float = 0.0,
         respect_robots: bool = False,
         user_agent: str | Sequence[str] = DEFAULT_USER_AGENT,
-        max_retries: int = 0,
-        backoff_base: float = 0.5,
-        backoff_cap: float = 30.0,
+        retry_strategy: RetryStrategy | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise ValueError(f"max_concurrent must be >= 1, got {max_concurrent}")
         if max_depth < 0:
             raise ValueError(f"max_depth must be >= 0, got {max_depth}")
-        if max_retries < 0:
-            raise ValueError(f"max_retries must be >= 0, got {max_retries}")
-        for name, value in (
-            ("min_delay", min_delay),
-            ("jitter", jitter),
-            ("backoff_base", backoff_base),
-            ("backoff_cap", backoff_cap),
-        ):
+        for name, value in (("min_delay", min_delay), ("jitter", jitter)):
             if not (math.isfinite(value) and value >= 0):
                 raise ValueError(f"{name} must be a non-negative finite number, got {value!r}")
 
@@ -128,10 +129,10 @@ class AsyncCrawler:
         self._respect_robots = respect_robots
         self._robots: RobotsParser | None = None
         self._crawl_delay_checked: set[str] = set()
-        self._max_retries = max_retries
-        self._backoff_base = backoff_base
-        self._backoff_cap = backoff_cap
+        self._retry = retry_strategy if retry_strategy is not None else RetryStrategy(max_retries=0)
+        self._breaker = circuit_breaker
         self._rate_stats = RateStats(RATE_WINDOW_SEC)
+        self._error_stats = ErrorStats()
 
         self._queue = CrawlerQueue()
         self._crawl: _CrawlState | None = None
@@ -158,6 +159,10 @@ class AsyncCrawler:
     @property
     def rate_stats(self) -> RateStats:
         return self._rate_stats
+
+    @property
+    def error_stats(self) -> ErrorStats:
+        return self._error_stats
 
     def progress(self) -> CrawlProgress:
         stats = self._queue.get_stats()
@@ -221,22 +226,67 @@ class AsyncCrawler:
         session = self._get_session()
         domain = urlparse(url).hostname
         if domain is None:
-            raise aiohttp.InvalidURL(url)
+            raise PermanentError(url, "URL has no host")
         await self._check_robots(url, domain)
 
-        attempt = 0
-        while True:
-            try:
-                return await self._fetch_once(session, url, domain, allowed_types)
-            except (aiohttp.ClientError, TimeoutError) as e:
-                delay = self._retry_delay(e, attempt)
-                if delay is None:
-                    raise
-            attempt += 1
-            logger.warning(
-                "Retrying %s in %.2fs (retry %d of %d)", url, delay, attempt, self._max_retries
+        escalator = TimeoutEscalator(self._timeout, self._retry.policy_for(RequestTimeoutError))
+
+        async def attempt() -> FetchResult:
+            with escalator.track() as timeout:
+                return await self._fetch_once(session, url, domain, allowed_types, timeout)
+
+        return await self._retry_for(url).execute_with_retry(attempt)
+
+    def _guard(self, url: str) -> AbstractContextManager[None]:
+        return self._breaker.guard(url) if self._breaker is not None else nullcontext()
+
+    def _retry_for(self, url: str) -> RetryStrategy:
+        def on_success(event: SuccessEvent) -> None:
+            self._error_stats.record_success(event)
+            if event.attempts > 1:
+                logger.info(
+                    "Fetched %s after %d attempts (%.2fs spent on retries)",
+                    url,
+                    event.attempts,
+                    event.retry_time,
+                )
+
+        return self._retry.with_hooks(
+            on_retry=self._on_retry, on_giveup=self._on_giveup, on_success=on_success
+        )
+
+    def _on_retry(self, event: RetryEvent) -> None:
+        self._error_stats.record_retry(event)
+        error = event.error
+        logger.warning(
+            "Retry %d/%d for %s in %.2fs after %s: %s",
+            event.retry,
+            event.max_retries,
+            error.url,
+            event.delay,
+            type(error).__name__,
+            error.message,
+        )
+
+    def _on_giveup(self, event: GiveUpEvent) -> None:
+        self._error_stats.record_giveup(event)
+        error = event.error
+        if event.exhausted:
+            logger.error(
+                "Gave up on %s after %d attempts: %s: %s",
+                error.url,
+                event.attempts,
+                type(error).__name__,
+                error.message,
             )
-            await asyncio.sleep(delay)
+        else:
+            logger.warning(
+                "Failed %s after %d attempt(s), not retryable: %s: %s",
+                error.url,
+                event.attempts,
+                type(error).__name__,
+                error.message,
+            )
 
     async def _check_robots(self, url: str, domain: str) -> None:
         if self._robots is None:
@@ -265,49 +315,42 @@ class AsyncCrawler:
         # out its delay must not hold a concurrency slot that other domains could use.
         await self._rate_limiter.acquire(domain)
         async with self._semaphores.acquire(url):
-            self._rate_stats.record_request(time.monotonic())
-            logger.info("Fetching %s", url)
-            start = time.perf_counter()
-            headers = {"User-Agent": self._user_agents.next()}
-            timeout = request_timeout if request_timeout is not None else self._timeout
-            try:
-                async with session.get(url, headers=headers, timeout=timeout) as resp:
-                    resp.raise_for_status()
-                    content_type = resp.content_type
-                    if allowed_types is not None and content_type not in allowed_types:
-                        raise UnsupportedContentTypeError(url, content_type)
-                    text = await resp.text(errors="replace")
-                    final_url = str(resp.url)
-            except aiohttp.ClientResponseError as e:
-                logger.warning("HTTP %d for %s: %s", e.status, url, e.message)
-                raise
-            except TimeoutError:
-                elapsed = time.perf_counter() - start
-                logger.warning("Timeout for %s after %.2fs", url, elapsed)
-                raise
-            except aiohttp.ClientError as e:
-                logger.warning("Network error for %s: %s: %s", url, type(e).__name__, e)
-                raise
-            else:
-                elapsed = time.perf_counter() - start
-                logger.info("Fetched %s: %d chars in %.2fs", url, len(text), elapsed)
-                return FetchResult(text, final_url, content_type)
+            # Ask the circuit breaker only once the slot is ours: a request that queued
+            # on the semaphore must see a circuit that opened while it was waiting.
+            with self._guard(url):
+                return await self._request(session, url, allowed_types, request_timeout)
 
-    def _retry_delay(self, error: Exception, attempt: int) -> float | None:
-        if attempt >= self._max_retries:
-            return None
-        delay = backoff(attempt, self._backoff_base, self._backoff_cap)
-
-        if isinstance(error, aiohttp.ClientResponseError):
-            if error.status not in RETRYABLE_STATUSES:
-                return None
-            retry_after = parse_retry_after(error.headers)
-            if retry_after is not None:
-                delay = min(max(delay, retry_after), self._backoff_cap)
-            return delay
-        if isinstance(error, TimeoutError | aiohttp.ClientConnectionError):
-            return delay
-        return None
+    async def _request(
+        self,
+        session: aiohttp.ClientSession,
+        url: str,
+        allowed_types: frozenset[str] | None,
+        request_timeout: aiohttp.ClientTimeout | None,
+    ) -> FetchResult:
+        self._rate_stats.record_request(time.monotonic())
+        logger.info("Fetching %s", url)
+        start = time.perf_counter()
+        headers = {"User-Agent": self._user_agents.next()}
+        timeout = request_timeout if request_timeout is not None else self._timeout
+        try:
+            async with session.get(url, headers=headers, timeout=timeout) as resp:
+                resp.raise_for_status()
+                content_type = resp.content_type
+                if allowed_types is not None and content_type not in allowed_types:
+                    raise UnsupportedContentTypeError(url, content_type)
+                text = await resp.text(errors="replace")
+                final_url = str(resp.url)
+        except (aiohttp.ClientError, TimeoutError) as e:
+            error = classify(e, url)
+            if error is None:
+                raise
+            elapsed = time.perf_counter() - start
+            logger.debug("Attempt for %s failed after %.2fs: %s", url, elapsed, error)
+            raise error from e
+        else:
+            elapsed = time.perf_counter() - start
+            logger.info("Fetched %s: %d chars in %.2fs", url, len(text), elapsed)
+            return FetchResult(text, final_url, content_type)
 
     async def fetch_urls(self, urls: list[str]) -> dict[str, str]:
         unique_urls = list(dict.fromkeys(urls))
@@ -322,7 +365,7 @@ class AsyncCrawler:
     async def _fetch_or_none(self, url: str) -> str | None:
         try:
             return await self.fetch_url(url)
-        except (aiohttp.ClientError, TimeoutError, RobotsDisallowedError):
+        except (CrawlerError, RobotsDisallowedError):
             return None
 
     async def crawl(
@@ -348,6 +391,7 @@ class AsyncCrawler:
 
         self._queue = queue
         self._rate_stats = RateStats(RATE_WINDOW_SEC)
+        self._error_stats = ErrorStats()
         self._crawl = _CrawlState(
             queue=queue,
             url_filter=URLFilter(
@@ -415,17 +459,8 @@ class AsyncCrawler:
         except RobotsDisallowedError:
             queue.mark_blocked(url)
             return False
-        except UnsupportedContentTypeError as e:
-            queue.mark_failed(url, f"not HTML: {e.content_type}")
-            return True
-        except aiohttp.ClientResponseError as e:
-            queue.mark_failed(url, f"HTTP {e.status}")
-            return True
-        except TimeoutError:
-            queue.mark_failed(url, "timeout")
-            return True
-        except aiohttp.ClientError as e:
-            queue.mark_failed(url, f"{type(e).__name__}: {e}")
+        except CrawlerError as e:
+            queue.mark_failed(url, _failure_reason(e))
             return True
         except Exception as e:
             logger.exception("Unexpected error while crawling %s", url)
@@ -460,6 +495,16 @@ class AsyncCrawler:
         tb: TracebackType | None,
     ) -> None:
         await self.close()
+
+
+def _failure_reason(error: CrawlerError) -> str:
+    if isinstance(error, UnsupportedContentTypeError):
+        return f"not HTML: {error.content_type}"
+    if isinstance(error, RequestTimeoutError):
+        return "timeout"
+    if error.status is not None:
+        return f"HTTP {error.status}"
+    return f"{type(error).__name__}: {error.message}"
 
 
 def _log_progress(p: CrawlProgress) -> None:

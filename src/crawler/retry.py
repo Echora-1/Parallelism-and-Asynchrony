@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import inspect
 import random
 import time
@@ -160,6 +161,19 @@ class RetryStrategy:
     def is_retryable(self, error: CrawlerError) -> bool:
         return isinstance(error, self._retry_on)
 
+    def with_hooks(
+        self,
+        *,
+        on_retry: RetryHook | None = None,
+        on_giveup: GiveUpHook | None = None,
+        on_success: SuccessHook | None = None,
+    ) -> "RetryStrategy":
+        clone = copy.copy(self)
+        clone._on_retry = _chain(self._on_retry, on_retry)
+        clone._on_giveup = _chain(self._on_giveup, on_giveup)
+        clone._on_success = _chain(self._on_success, on_success)
+        return clone
+
     async def execute_with_retry[**P, T](
         self, func: Callable[P, Awaitable[T]], *args: P.args, **kwargs: P.kwargs
     ) -> T:
@@ -201,6 +215,19 @@ class RetryStrategy:
         if self._on_retry is not None:
             self._on_retry(RetryEvent(error, attempt + 1, policy.max_retries, delay))
         return delay
+
+
+def _chain[E](
+    first: Callable[[E], None] | None, second: Callable[[E], None] | None
+) -> Callable[[E], None] | None:
+    if first is None or second is None:
+        return first or second
+
+    def both(event: E) -> None:
+        first(event)
+        second(event)
+
+    return both
 
 
 def _validate_retry_on(

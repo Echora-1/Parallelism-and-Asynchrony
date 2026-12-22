@@ -20,6 +20,7 @@ from typing import NamedTuple
 from aiohttp import web
 
 from crawler.client import AsyncCrawler, CrawlProgress
+from crawler.retry import RetryStrategy
 
 DEMO_ROBOTS = """\
 User-agent: *
@@ -102,7 +103,7 @@ def print_progress(p: CrawlProgress) -> None:
 class PolitenessLogFilter(logging.Filter):
     """Пропускает только события вежливости и предупреждения: «Fetching ...» затёр бы прогресс."""
 
-    KEYWORDS = ("robots.txt", "Crawl-delay", "Retrying")
+    KEYWORDS = ("robots.txt", "Crawl-delay", "Retry", "after")
 
     def filter(self, record: logging.LogRecord) -> bool:
         message = record.getMessage()
@@ -131,7 +132,7 @@ async def run(args: argparse.Namespace) -> None:
         jitter=args.jitter,
         respect_robots=not args.no_robots,
         user_agent=args.user_agent,
-        max_retries=args.retries,
+        retry_strategy=RetryStrategy(max_retries=args.retries),
     )
     print(f"=== Вежливый обход: {start_url} ===")
     print(

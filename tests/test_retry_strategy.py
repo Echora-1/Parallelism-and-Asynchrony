@@ -435,3 +435,42 @@ async def test_retry_time_counts_from_first_failure_to_outcome() -> None:
 
     # first attempt (0.5) is not retry time; then 1.0 + 0.5 + 2.0 + 0.5
     assert giveups[0].retry_time == 4.0
+
+
+async def test_with_hooks_adds_hooks_without_touching_the_original() -> None:
+    own: list[str] = []
+    extra: list[str] = []
+    original = make(
+        FakeSleep(),
+        on_retry=lambda e: own.append("retry"),
+        on_success=lambda e: own.append("success"),
+    )
+
+    hooked = original.with_hooks(
+        on_retry=lambda e: extra.append("retry"),
+        on_giveup=lambda e: extra.append("giveup"),
+        on_success=lambda e: extra.append("success"),
+    )
+    await hooked.execute_with_retry(Flaky(TransientError(URL)))
+
+    assert own == ["retry", "success"]
+    assert extra == ["retry", "success"]
+
+    own.clear()
+    extra.clear()
+    await original.execute_with_retry(Flaky(TransientError(URL)))
+
+    assert own == ["retry", "success"]
+    assert extra == []
+
+
+async def test_with_hooks_keeps_settings() -> None:
+    sleep = FakeSleep()
+    hooked = make(sleep, base_delay=0.25, retry_on=[NetworkError]).with_hooks()
+
+    with pytest.raises(TransientError):
+        await hooked.execute_with_retry(Flaky(TransientError(URL)))
+    await hooked.execute_with_retry(Flaky(NetworkError(URL)))
+
+    assert hooked.retry_on == (NetworkError,)
+    assert sleep.delays == [0.25]

@@ -24,7 +24,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
+import crawler.errors
 from crawler.client import AsyncCrawler, CrawlProgress
+from crawler.errors import CrawlerError
 from crawler.filters import URLFilter
 from crawler.parser import HTMLParser, ParsedPage
 
@@ -110,8 +112,9 @@ def is_expected_failure(reason: str) -> bool:
     """
     if reason.startswith(("HTTP ", "not HTML: ")) or reason == "timeout":
         return True
-    exc_type = getattr(aiohttp, reason.split(":", 1)[0], None)
-    return isinstance(exc_type, type) and issubclass(exc_type, aiohttp.ClientError)
+    name = reason.split(":", 1)[0]
+    exc_type = getattr(crawler.errors, name, None) or getattr(aiohttp, name, None)
+    return isinstance(exc_type, type) and issubclass(exc_type, CrawlerError | aiohttp.ClientError)
 
 
 def assert_crawl_state_is_consistent(crawler: AsyncCrawler) -> None:
@@ -275,6 +278,8 @@ async def test_full_crawl_leaves_nothing_queued(server: TestServer) -> None:
         ("timeout", True),
         ("not HTML: application/json", True),
         ("ClientConnectorError: Cannot connect to host", True),
+        ("NetworkError: ClientConnectorError: Cannot connect to host", True),
+        ("CircuitOpenError: Circuit open for example.com", True),
         ("TypeError: bug in parser", False),
         ("NameError: name 'x' is not defined", False),
         ("KeyError: 'links'", False),

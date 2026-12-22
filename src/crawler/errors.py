@@ -78,6 +78,8 @@ def classify(exc: BaseException, url: str) -> CrawlerError | None:
         return NetworkError(url, _describe(exc))
     if isinstance(exc, aiohttp.ClientPayloadError):
         return TransientError(url, _describe(exc))
+    if isinstance(exc, aiohttp.ClientError):
+        return PermanentError(url, _describe(exc))
     return None
 
 

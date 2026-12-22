@@ -203,3 +203,10 @@ def test_unsupported_content_type_is_parse_error() -> None:
 )
 def test_parse_retry_after(headers: dict[str, str] | None, expected: float | None) -> None:
     assert parse_retry_after(headers) == expected
+
+
+def test_unknown_aiohttp_error_is_permanent() -> None:
+    error = classify(aiohttp.ClientError("something odd"), URL_STR)
+
+    assert type(error) is PermanentError
+    assert str(error) == f"ClientError: something odd for {URL_STR}"
