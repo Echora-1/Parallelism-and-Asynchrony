@@ -217,7 +217,7 @@ async def test_retry_attempts_and_outcome_are_logged(
         in messages
     )
     assert (
-        f"Gave up on {down} after 3 attempts: TransientError: HTTP 503 Service Unavailable"
+        f"Gave up on {down} after 3 attempt(s): TransientError: HTTP 503 Service Unavailable"
         in messages
     )
     gave_up = next(r for r in caplog.records if r.getMessage().startswith("Gave up"))

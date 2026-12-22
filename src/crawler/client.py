@@ -273,7 +273,7 @@ class AsyncCrawler:
         error = event.error
         if event.exhausted:
             logger.error(
-                "Gave up on %s after %d attempts: %s: %s",
+                "Gave up on %s after %d attempt(s): %s: %s",
                 error.url,
                 event.attempts,
                 type(error).__name__,
