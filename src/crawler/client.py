@@ -259,6 +259,7 @@ class AsyncCrawler:
         url: str,
         domain: str,
         allowed_types: frozenset[str] | None,
+        request_timeout: aiohttp.ClientTimeout | None = None,
     ) -> FetchResult:
         # Wait for the rate limit before taking a semaphore slot: a request sleeping
         # out its delay must not hold a concurrency slot that other domains could use.
@@ -268,8 +269,9 @@ class AsyncCrawler:
             logger.info("Fetching %s", url)
             start = time.perf_counter()
             headers = {"User-Agent": self._user_agents.next()}
+            timeout = request_timeout if request_timeout is not None else self._timeout
             try:
-                async with session.get(url, headers=headers) as resp:
+                async with session.get(url, headers=headers, timeout=timeout) as resp:
                     resp.raise_for_status()
                     content_type = resp.content_type
                     if allowed_types is not None and content_type not in allowed_types:

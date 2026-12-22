@@ -27,6 +27,10 @@ class TransientError(CrawlerError):
     pass
 
 
+class RequestTimeoutError(TransientError):
+    pass
+
+
 class RateLimitedError(TransientError):
     pass
 
@@ -61,7 +65,7 @@ def classify(exc: BaseException, url: str) -> CrawlerError | None:
     # Must come before the connection checks: aiohttp.ServerTimeoutError is both
     # a TimeoutError and a ClientConnectionError, and a timeout is what it means.
     if isinstance(exc, TimeoutError):
-        return TransientError(url, "Timeout")
+        return RequestTimeoutError(url, "Timeout")
     if isinstance(exc, aiohttp.ClientSSLError | aiohttp.InvalidURL | aiohttp.NonHttpUrlClientError):
         return PermanentError(url, _describe(exc))
     if isinstance(exc, aiohttp.ClientConnectionError | ConnectionError):

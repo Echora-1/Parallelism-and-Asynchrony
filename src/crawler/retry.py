@@ -90,6 +90,7 @@ type SuccessHook = Callable[[SuccessEvent], None]
 type Sleep = Callable[[float], Awaitable[None]]
 
 DEFAULT_RETRY_ON: tuple[type[CrawlerError], ...] = (TransientError, NetworkError)
+DEFAULT_TIMEOUT_FACTOR = 1.5
 RATE_LIMIT_DELAY_MULTIPLIER = 4.0
 SERVER_ERROR_MAX_RETRIES = 1
 
@@ -111,6 +112,7 @@ class RetryStrategy:
         base_delay: float = 0.5,
         max_delay: float = 30.0,
         jitter: float = 0.0,
+        timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
         policies: Mapping[type[CrawlerError], RetryPolicy] | None = None,
         on_retry: RetryHook | None = None,
         on_giveup: GiveUpHook | None = None,
@@ -125,6 +127,7 @@ class RetryStrategy:
             backoff_factor=backoff_factor,
             max_delay=max_delay,
             jitter=jitter,
+            timeout_factor=timeout_factor,
         )
         self._retry_on = _validate_retry_on(DEFAULT_RETRY_ON if retry_on is None else retry_on)
         self._policies = dict(default_policies(self._default) if policies is None else policies)

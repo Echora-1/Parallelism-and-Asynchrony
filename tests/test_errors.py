@@ -10,6 +10,7 @@ from crawler.errors import (
     ParseError,
     PermanentError,
     RateLimitedError,
+    RequestTimeoutError,
     ServerError,
     TransientError,
     UnsupportedContentTypeError,
@@ -112,10 +113,15 @@ def test_message_includes_status_reason_and_url() -> None:
         aiohttp.SocketTimeoutError("sock_read timeout"),
     ],
 )
-def test_timeouts_are_transient(exc: BaseException) -> None:
+def test_timeouts_are_request_timeouts(exc: BaseException) -> None:
     error = classify(exc, URL_STR)
 
-    assert type(error) is TransientError
+    assert type(error) is RequestTimeoutError
+    assert isinstance(error, TransientError)
+
+
+def test_http_408_is_not_a_client_timeout() -> None:
+    assert type(classify(response_error(408), URL_STR)) is TransientError
 
 
 @pytest.mark.parametrize(
