@@ -76,12 +76,14 @@ class GiveUpEvent:
     error: CrawlerError
     attempts: int
     exhausted: bool
+    retry_time: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
 class SuccessEvent:
     attempts: int
     elapsed: float
+    retry_time: float = 0.0
 
 
 type RetryHook = Callable[[RetryEvent], None]
@@ -167,27 +169,33 @@ class RetryStrategy:
                 "an awaited coroutine cannot be awaited again on retry"
             )
         started = self._clock()
+        first_failure: float | None = None
         attempt = 0
         while True:
             try:
                 result = await func(*args, **kwargs)
             except CrawlerError as error:
-                delay = self._retry_delay(error, attempt)
+                now = self._clock()
+                if first_failure is None:
+                    first_failure = now
+                delay = self._retry_delay(error, attempt, now - first_failure)
             else:
                 if self._on_success is not None:
-                    self._on_success(SuccessEvent(attempt + 1, self._clock() - started))
+                    now = self._clock()
+                    retry_time = 0.0 if first_failure is None else now - first_failure
+                    self._on_success(SuccessEvent(attempt + 1, now - started, retry_time))
                 return result
             # Sleep outside the except block: otherwise the handled error stays
             # attached as __context__ to anything raised during the sleep, e.g. a cancel.
             attempt += 1
             await self._sleep(delay)
 
-    def _retry_delay(self, error: CrawlerError, attempt: int) -> float:
+    def _retry_delay(self, error: CrawlerError, attempt: int, retry_time: float) -> float:
         policy = self.policy_for(type(error))
         retryable = self.is_retryable(error)
         if not (retryable and policy.should_retry(attempt)):
             if self._on_giveup is not None:
-                self._on_giveup(GiveUpEvent(error, attempt + 1, exhausted=retryable))
+                self._on_giveup(GiveUpEvent(error, attempt + 1, retryable, retry_time))
             raise error
         delay = policy.delay(attempt, error.retry_after, self._rng)
         if self._on_retry is not None:

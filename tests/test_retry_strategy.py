@@ -319,7 +319,7 @@ async def test_hooks_receive_events() -> None:
         RetryEvent(retries[1].error, retry=2, max_retries=3, delay=2.0),
     ]
     assert giveups == []
-    assert successes == [SuccessEvent(attempts=3, elapsed=3.0)]
+    assert successes == [SuccessEvent(attempts=3, elapsed=3.0, retry_time=3.0)]
 
 
 async def test_success_hook_on_first_try_reports_one_attempt() -> None:
@@ -346,11 +346,11 @@ async def test_giveup_hook_when_retries_exhausted() -> None:
     last = TransientError(URL, "last")
 
     with pytest.raises(TransientError):
-        await make(FakeSleep(), max_retries=1, on_giveup=giveups.append).execute_with_retry(
-            Flaky(TransientError(URL), last)
-        )
+        await make(
+            FakeSleep(), max_retries=1, on_giveup=giveups.append, clock=FakeClock()
+        ).execute_with_retry(Flaky(TransientError(URL), last))
 
-    assert giveups == [GiveUpEvent(last, attempts=2, exhausted=True)]
+    assert giveups == [GiveUpEvent(last, attempts=2, exhausted=True, retry_time=0.0)]
 
 
 async def jittered_delays(seed: int) -> list[float]:
@@ -408,3 +408,30 @@ def test_rejects_bad_default_policy_values() -> None:
         RetryStrategy(max_retries=-1)
     with pytest.raises(ValueError, match="backoff_factor"):
         RetryStrategy(backoff_factor=0.5)
+
+
+async def test_retry_time_counts_from_first_failure_to_outcome() -> None:
+    clock = FakeClock()
+    giveups: list[GiveUpEvent] = []
+
+    async def slow_fail() -> str:
+        clock.now += 0.5
+        raise TransientError(URL)
+
+    async def sleep(delay: float) -> None:
+        clock.now += delay
+
+    strategy = RetryStrategy(
+        max_retries=2,
+        base_delay=1.0,
+        policies={},
+        on_giveup=giveups.append,
+        sleep=sleep,
+        clock=clock,
+    )
+
+    with pytest.raises(TransientError):
+        await strategy.execute_with_retry(slow_fail)
+
+    # first attempt (0.5) is not retry time; then 1.0 + 0.5 + 2.0 + 0.5
+    assert giveups[0].retry_time == 4.0
