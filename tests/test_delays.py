@@ -60,3 +60,30 @@ def test_jittered_rejects_bad_numbers(value: float) -> None:
 def test_backoff_rejects_bad_arguments(kwargs: dict[str, float], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         backoff(**kwargs)  # type: ignore[arg-type]
+
+
+def test_backoff_custom_factor() -> None:
+    assert [backoff(i, base=1.0, cap=100, factor=3.0) for i in range(4)] == [1.0, 3.0, 9.0, 27.0]
+
+
+def test_backoff_factor_one_is_constant() -> None:
+    assert [backoff(i, base=2.0, factor=1.0) for i in range(3)] == [2.0, 2.0, 2.0]
+
+
+def test_backoff_huge_factor_does_not_overflow() -> None:
+    assert backoff(500, base=1.0, cap=30.0, factor=1e10) == 30.0
+
+
+def test_backoff_zero_base_or_cap() -> None:
+    assert backoff(5, base=0.0) == 0.0
+    assert backoff(5, cap=0.0) == 0.0
+
+
+def test_backoff_cap_below_base_returns_cap() -> None:
+    assert backoff(0, base=5.0, cap=1.0) == 1.0
+
+
+@pytest.mark.parametrize("factor", [0.5, 0.0, -2.0, math.nan, math.inf])
+def test_backoff_rejects_bad_factor(factor: float) -> None:
+    with pytest.raises(ValueError, match="factor"):
+        backoff(0, factor=factor)
