@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 import aiohttp
 
 from crawler.delays import backoff
+from crawler.errors import UnsupportedContentTypeError, parse_retry_after
 from crawler.filters import URLFilter
 from crawler.parser import HTMLParser, ParsedPage, empty_page
 from crawler.rate_limiter import RateLimiter
@@ -37,13 +38,6 @@ class FetchResult(NamedTuple):
     text: str
     final_url: str
     content_type: str
-
-
-class UnsupportedContentTypeError(Exception):
-    def __init__(self, url: str, content_type: str) -> None:
-        super().__init__(f"Unsupported content type {content_type!r} for {url}")
-        self.url = url
-        self.content_type = content_type
 
 
 class RobotsDisallowedError(Exception):
@@ -305,7 +299,7 @@ class AsyncCrawler:
         if isinstance(error, aiohttp.ClientResponseError):
             if error.status not in RETRYABLE_STATUSES:
                 return None
-            retry_after = _parse_retry_after(error.headers)
+            retry_after = parse_retry_after(error.headers)
             if retry_after is not None:
                 delay = min(max(delay, retry_after), self._backoff_cap)
             return delay
@@ -464,17 +458,6 @@ class AsyncCrawler:
         tb: TracebackType | None,
     ) -> None:
         await self.close()
-
-
-def _parse_retry_after(headers: Mapping[str, str] | None) -> float | None:
-    value = headers.get("Retry-After") if headers is not None else None
-    if value is None:
-        return None
-    try:
-        seconds = float(value)
-    except ValueError:
-        return None  # the HTTP-date form is not supported
-    return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
 def _log_progress(p: CrawlProgress) -> None:
