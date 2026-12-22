@@ -51,6 +51,12 @@ class ParseError(CrawlerError):
     pass
 
 
+class CircuitOpenError(CrawlerError):
+    def __init__(self, url: str, domain: str, retry_after: float) -> None:
+        super().__init__(url, f"Circuit open for {domain}", retry_after=retry_after)
+        self.domain = domain
+
+
 class UnsupportedContentTypeError(ParseError):
     def __init__(self, url: str, content_type: str) -> None:
         super().__init__(url, f"Unsupported content type {content_type!r}")
