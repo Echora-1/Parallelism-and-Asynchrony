@@ -6,13 +6,8 @@ from typing import Any
 import pytest
 
 from crawler.storage.base import StorageWriteError
-from crawler.storage.csv_storage import CSVStorage, decode_row, encode_row
-from crawler.storage.record import (
-    RECORD_FIELDS,
-    CrawlRecord,
-    InvalidRecordError,
-    record_from_dict,
-)
+from crawler.storage.csv_storage import CSVStorage, record_from_csv_row
+from crawler.storage.record import RECORD_FIELDS, CrawlRecord
 
 START = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
 
@@ -38,7 +33,7 @@ def read_rows(path: Path, *, encoding: str = "utf-8", delimiter: str = ",") -> l
 
 
 def read_records(path: Path, **kwargs: Any) -> list[CrawlRecord]:
-    return [record_from_dict(decode_row(row)) for row in read_rows(path, **kwargs)]
+    return [record_from_csv_row(row) for row in read_rows(path, **kwargs)]
 
 
 async def test_round_trip_across_batches(tmp_path: Path) -> None:
@@ -171,34 +166,3 @@ async def test_custom_delimiter(tmp_path: Path) -> None:
 
     assert path.read_text(encoding="utf-8").splitlines()[0] == ";".join(RECORD_FIELDS)
     assert read_records(path, delimiter=";") == [record(1, text="a;b,c")]
-
-
-def test_encode_row_packs_nested_fields_as_json() -> None:
-    row = encode_row(record(1))
-
-    assert row["links"] == '["https://example.com/2"]'
-    assert row["metadata"] == '{"title": null, "description": "desc", "keywords": ["a", "б"]}'
-
-
-@pytest.mark.parametrize(
-    ("column", "value", "message"),
-    [
-        ("links", "not json", "malformed"),
-        ("metadata", "{broken", "malformed"),
-        ("status_code", "two hundred", "malformed"),
-    ],
-)
-def test_decode_row_rejects_corrupted_cells(column: str, value: str, message: str) -> None:
-    row = {k: str(v) for k, v in encode_row(record(1)).items()}
-    row[column] = value
-
-    with pytest.raises(InvalidRecordError, match=message):
-        decode_row(row)
-
-
-def test_decode_row_reports_missing_column() -> None:
-    row = {k: str(v) for k, v in encode_row(record(1)).items()}
-    del row["links"]
-
-    with pytest.raises(InvalidRecordError, match="missing column: links"):
-        decode_row(row)

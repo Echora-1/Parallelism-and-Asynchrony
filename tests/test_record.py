@@ -12,7 +12,9 @@ from crawler.storage.record import (
     InvalidRecordError,
     make_record,
     record_from_dict,
+    record_from_row,
     record_to_dict,
+    record_to_row,
 )
 
 URL = "https://example.com/a"
@@ -169,3 +171,49 @@ def test_from_dict_rejects_corrupted_values(field: str, value: Any, message: str
 
     with pytest.raises(InvalidRecordError, match=message):
         record_from_dict(data)
+
+
+def test_record_to_row_packs_nested_fields_as_json() -> None:
+    row = record_to_row(make())
+
+    assert row["links"] == '["https://example.com/b", "https://example.com/c?q=1&x=2"]'
+    assert row["metadata"] == '{"title": "Заголовок", "description": null, "keywords": ["a", "b"]}'
+
+
+@pytest.mark.parametrize(
+    ("column", "value", "message"),
+    [
+        ("links", "not json", "malformed"),
+        ("metadata", "{broken", "malformed"),
+        ("status_code", "two hundred", "malformed"),
+    ],
+)
+def test_record_from_row_rejects_corrupted_cells(column: str, value: str, message: str) -> None:
+    row = {k: str(v) for k, v in record_to_row(make()).items()}
+    row[column] = value
+
+    with pytest.raises(InvalidRecordError, match=message):
+        record_from_row(row)
+
+
+def test_record_from_row_reports_missing_column() -> None:
+    row = {k: str(v) for k, v in record_to_row(make()).items()}
+    del row["links"]
+
+    with pytest.raises(InvalidRecordError, match="missing column: links"):
+        record_from_row(row)
+
+
+@pytest.mark.parametrize("title", [None, ""])
+def test_record_from_row_accepts_native_sql_types(title: str | None) -> None:
+    row = record_to_row(make(title=title))  # SQLite returns int and NULL, not strings
+
+    assert record_from_row(row) == make(title=title)
+
+
+def test_record_from_row_rejects_null_nested_field() -> None:
+    row = record_to_row(make())
+    row["links"] = None
+
+    with pytest.raises(InvalidRecordError, match="malformed row"):
+        record_from_row(row)
