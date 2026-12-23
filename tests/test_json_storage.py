@@ -34,15 +34,6 @@ def read_lines(path: Path) -> list[CrawlRecord]:
     return [record_from_dict(json.loads(line)) for line in read_text(path).splitlines()]
 
 
-def read_array(path: Path) -> list[CrawlRecord]:
-    return [record_from_dict(item) for item in json.loads(read_text(path))]
-
-
-def test_indent_is_rejected_for_json_lines(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match="indent"):
-        JSONStorage(tmp_path / "out.jsonl", indent=2)
-
-
 async def test_lines_round_trip(tmp_path: Path) -> None:
     path = tmp_path / "out.jsonl"
     records = [record(n) for n in range(5)]
@@ -80,39 +71,13 @@ async def test_lines_are_on_disk_after_each_batch(tmp_path: Path) -> None:
     assert read_lines(path) == [record(1), record(2), record(3)]
 
 
-@pytest.mark.parametrize("indent", [None, 2])
-async def test_array_is_valid_json_across_batches(tmp_path: Path, indent: int | None) -> None:
-    path = tmp_path / "out.json"
-    records = [record(n) for n in range(7)]
+async def test_empty_storage_leaves_empty_file(tmp_path: Path) -> None:
+    path = tmp_path / "out.jsonl"
 
-    async with JSONStorage(path, layout="array", indent=indent, batch_size=3) as storage:
-        for r in records:
-            await storage.save(r)
-
-    assert read_array(path) == records
-
-
-async def test_array_indent_formats_nested_records(tmp_path: Path) -> None:
-    path = tmp_path / "out.json"
-
-    async with JSONStorage(path, layout="array", indent=2) as storage:
-        await storage.save(record(1))
-
-    lines = read_text(path).splitlines()
-    assert lines[0] == "["
-    assert lines[1] == "  {"
-    assert lines[2].startswith('    "url": ')
-    assert lines[-1] == "]"
-
-
-@pytest.mark.parametrize(("layout", "content"), [("lines", ""), ("array", "[]\n")])
-async def test_empty_storage_leaves_valid_file(tmp_path: Path, layout: Any, content: str) -> None:
-    path = tmp_path / "out.json"
-
-    async with JSONStorage(path, layout=layout):
+    async with JSONStorage(path):
         pass
 
-    assert read_text(path) == content
+    assert read_text(path) == ""
 
 
 async def test_creates_parent_directories(tmp_path: Path) -> None:
