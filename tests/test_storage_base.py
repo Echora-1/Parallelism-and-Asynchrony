@@ -34,10 +34,13 @@ class FakeStorage(DataStorage):
         self.fail_next = 0
         self.permits: asyncio.Semaphore | None = None
         self.resources_closed = 0
+        self.writes_after_close = 0
 
     async def _write_batch(self, records: Sequence[CrawlRecord]) -> None:
         if self.permits is not None:
             await self.permits.acquire()
+        if self.resources_closed:
+            self.writes_after_close += 1
         if self.fail_next:
             self.fail_next -= 1
             raise OSError("disk full")
@@ -110,6 +113,14 @@ async def test_save_after_close_is_rejected() -> None:
 
     with pytest.raises(StorageClosedError):
         await storage.save(record(1))
+
+
+async def test_flush_after_close_is_rejected() -> None:
+    storage = FakeStorage()
+    await storage.close()
+
+    with pytest.raises(StorageClosedError):
+        await storage.flush()
 
 
 async def test_context_manager_closes_storage() -> None:
@@ -186,4 +197,28 @@ async def test_concurrent_saves_write_each_record_once_in_full_batches() -> None
         urls([record(n) for n in range(3)]),
         urls([record(n) for n in range(3, 7)]),
     ]
+    assert storage.pending == 1
+
+
+async def test_flush_queued_behind_failing_close_does_not_touch_released_resources() -> None:
+    storage = FakeStorage(batch_size=10)
+    storage.permits = asyncio.Semaphore(0)
+    storage.fail_next = 1
+    await storage.save(record(1))
+
+    closing = asyncio.create_task(storage.close())
+    await settle()  # the final flush is blocked inside _write_batch
+    flushing = asyncio.create_task(storage.flush())
+    await settle()  # the explicit flush is queued on the lock
+    storage.permits.release()
+    storage.permits.release()
+
+    async with asyncio.timeout(1):
+        with pytest.raises(OSError, match="disk full"):
+            await closing
+        with pytest.raises(StorageClosedError):
+            await flushing
+
+    assert storage.writes_after_close == 0
+    assert storage.resources_closed == 1
     assert storage.pending == 1
