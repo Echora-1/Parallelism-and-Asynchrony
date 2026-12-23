@@ -1,13 +1,17 @@
 from abc import abstractmethod
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Unpack
 
 import aiofiles
 import aiofiles.os
 from aiofiles.threadpool.text import AsyncTextIOWrapper
 
-from crawler.storage.base import DataStorage
+from crawler.storage.base import DataStorage, StorageOptions
 from crawler.storage.record import CrawlRecord
+
+# Retrying cannot fix a wrong path or missing permissions; a full disk or an I/O hiccup may pass.
+PERMANENT_OS_ERRORS = (PermissionError, IsADirectoryError, NotADirectoryError)
 
 
 class FileStorage(DataStorage):
@@ -18,9 +22,9 @@ class FileStorage(DataStorage):
         encoding: str = "utf-8",
         errors: str = "strict",
         newline: str | None = None,
-        batch_size: int = 100,
+        **options: Unpack[StorageOptions],
     ) -> None:
-        super().__init__(batch_size=batch_size)
+        super().__init__(**options)
         self._path = Path(path)
         self._encoding = encoding
         self._errors = errors
@@ -41,6 +45,9 @@ class FileStorage(DataStorage):
 
     def _preamble(self) -> str:
         return ""
+
+    def _is_retryable(self, error: Exception) -> bool:
+        return isinstance(error, OSError) and not isinstance(error, PERMANENT_OS_ERRORS)
 
     async def _write_batch(self, records: Sequence[CrawlRecord]) -> None:
         text = self._render(records)

@@ -3,8 +3,9 @@ import io
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Unpack
 
+from crawler.storage.base import StorageOptions
 from crawler.storage.file_storage import FileStorage
 from crawler.storage.record import (
     RECORD_FIELDS,
@@ -24,11 +25,11 @@ class CSVStorage(FileStorage):
         encoding: str = "utf-8",
         errors: str = "strict",
         delimiter: str = ",",
-        batch_size: int = 100,
+        **options: Unpack[StorageOptions],
     ) -> None:
         # newline="" is required by the csv module: it writes \r\n itself and quotes
         # newlines inside fields, so the file object must not translate them again.
-        super().__init__(path, encoding=encoding, errors=errors, newline="", batch_size=batch_size)
+        super().__init__(path, encoding=encoding, errors=errors, newline="", **options)
         self._delimiter = delimiter
 
     def _preamble(self) -> str:
