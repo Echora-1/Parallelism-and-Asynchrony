@@ -27,6 +27,8 @@ from crawler.rate_stats import RateStats
 from crawler.retry import GiveUpEvent, RetryEvent, RetryStrategy, SuccessEvent
 from crawler.robots import RobotsParser
 from crawler.semaphores import SemaphoreManager
+from crawler.storage.base import DataStorage, StorageError
+from crawler.storage.record import make_record
 from crawler.timeouts import TimeoutEscalator
 from crawler.url_queue import CrawlerQueue
 from crawler.user_agents import UserAgentProvider
@@ -47,6 +49,7 @@ class FetchResult(NamedTuple):
     text: str
     final_url: str
     content_type: str
+    status_code: int
 
 
 class RobotsDisallowedError(Exception):
@@ -98,6 +101,7 @@ class AsyncCrawler:
         user_agent: str | Sequence[str] = DEFAULT_USER_AGENT,
         retry_strategy: RetryStrategy | None = None,
         circuit_breaker: CircuitBreaker | None = None,
+        storage: DataStorage | None = None,
     ) -> None:
         if max_concurrent < 1:
             raise ValueError(f"max_concurrent must be >= 1, got {max_concurrent}")
@@ -131,6 +135,7 @@ class AsyncCrawler:
         self._crawl_delay_checked: set[str] = set()
         self._retry = retry_strategy if retry_strategy is not None else RetryStrategy(max_retries=0)
         self._breaker = circuit_breaker
+        self._storage = storage
         self._rate_stats = RateStats(RATE_WINDOW_SEC)
         self._error_stats = ErrorStats()
 
@@ -155,6 +160,10 @@ class AsyncCrawler:
     @property
     def blocked_urls(self) -> Set[str]:
         return self._queue.blocked_urls
+
+    @property
+    def storage(self) -> DataStorage | None:
+        return self._storage
 
     @property
     def rate_stats(self) -> RateStats:
@@ -340,6 +349,7 @@ class AsyncCrawler:
                     raise UnsupportedContentTypeError(url, content_type)
                 text = await resp.text(errors="replace")
                 final_url = str(resp.url)
+                status_code = resp.status
         except (aiohttp.ClientError, TimeoutError) as e:
             error = classify(e, url)
             if error is None:
@@ -350,7 +360,7 @@ class AsyncCrawler:
         else:
             elapsed = time.perf_counter() - start
             logger.info("Fetched %s: %d chars in %.2fs", url, len(text), elapsed)
-            return FetchResult(text, final_url, content_type)
+            return FetchResult(text, final_url, content_type, status_code)
 
     async def fetch_urls(self, urls: list[str]) -> dict[str, str]:
         unique_urls = list(dict.fromkeys(urls))
@@ -409,6 +419,7 @@ class AsyncCrawler:
             report(self.progress())
         finally:
             self._crawl = None
+            await self._flush_storage()
 
         logger.info(
             "Crawl finished: %d processed, %d failed, %d blocked, %d seen",
@@ -468,6 +479,7 @@ class AsyncCrawler:
             return True
 
         queue.mark_processed(url, page)
+        await self._store(result, page)
 
         if depth < self._max_depth:
             for link in page["links"]:
@@ -475,8 +487,40 @@ class AsyncCrawler:
                     queue.add_url(link, depth=depth + 1)
         return True
 
+    async def _store(self, result: FetchResult, page: ParsedPage) -> None:
+        if self._storage is None:
+            return
+        # Saving is best effort: the page is already fetched and parsed, and a failing
+        # backend must not stop the crawl. DataStorage logs and counts its own failures.
+        try:
+            record = make_record(
+                page, status_code=result.status_code, content_type=result.content_type
+            )
+            await self._storage.save(record)
+        except StorageError as e:
+            # The error may concern other buffered records: this page only triggered the flush.
+            logger.warning("Storage error while saving %s: %s", page["url"], e)
+        except Exception:
+            logger.exception("Unexpected error while saving %s", page["url"])
+
+    async def _flush_storage(self) -> None:
+        if self._storage is None or self._storage.closed:
+            return
+        try:
+            await self._storage.flush()
+        except StorageError as e:
+            logger.warning("Could not flush storage after crawl: %s", e)
+        except Exception:
+            logger.exception("Unexpected error while flushing storage")
+
     async def close(self) -> None:
         self._closed = True
+        storage, self._storage = self._storage, None
+        if storage is not None:
+            try:
+                await storage.close()
+            except Exception:
+                logger.exception("Failed to close storage cleanly")
         robots, self._robots = self._robots, None
         if robots is not None:
             await robots.close()
