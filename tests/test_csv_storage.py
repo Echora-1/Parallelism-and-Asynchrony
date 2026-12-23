@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from crawler.storage.base import StorageWriteError
 from crawler.storage.csv_storage import CSVStorage, decode_row, encode_row
 from crawler.storage.record import (
     RECORD_FIELDS,
@@ -137,15 +138,20 @@ async def test_utf8_sig_writes_bom_for_excel(tmp_path: Path) -> None:
     assert path.read_bytes().startswith(b"\xef\xbb\xbf")
 
 
-async def test_unencodable_text_fails_strictly_and_keeps_batch(tmp_path: Path) -> None:
+async def test_unencodable_record_is_dropped_and_the_rest_of_batch_saved(tmp_path: Path) -> None:
     path = tmp_path / "out.csv"
-    storage = CSVStorage(path, encoding="cp1251", batch_size=1)
+    storage = CSVStorage(path, encoding="cp1251", batch_size=3)
+    await storage.save(record(1))
+    await storage.save(record(2, text="emoji 🚀"))
 
-    with pytest.raises(UnicodeEncodeError):
-        await storage.save(record(1, text="emoji 🚀"))
+    with pytest.raises(StorageWriteError, match="dropped 1 of 3") as excinfo:
+        await storage.save(record(3))
+    await storage.close()
 
-    assert storage.pending == 1
-    assert storage.written == 0
+    assert isinstance(excinfo.value.__cause__, UnicodeEncodeError)
+    assert read_records(path, encoding="cp1251") == [record(1), record(3)]
+    assert storage.stats.saved == 2
+    assert storage.stats.dropped == 1
 
 
 async def test_errors_replace_substitutes_unencodable_chars(tmp_path: Path) -> None:

@@ -4,7 +4,13 @@ from datetime import UTC, datetime
 
 import pytest
 
-from crawler.storage.base import DataStorage, StorageClosedError
+from crawler.retry import RetryPolicy
+from crawler.storage.base import (
+    DataStorage,
+    StorageClosedError,
+    StorageFullError,
+    StorageWriteError,
+)
 from crawler.storage.record import CrawlRecord
 
 MOMENT = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
@@ -28,10 +34,25 @@ def urls(batch: Sequence[CrawlRecord]) -> list[str]:
 
 
 class FakeStorage(DataStorage):
-    def __init__(self, *, batch_size: int = 3) -> None:
-        super().__init__(batch_size=batch_size)
+    def __init__(
+        self,
+        *,
+        batch_size: int = 3,
+        max_buffered: int | None = None,
+        max_retries: int = 0,
+        retryable: bool = True,
+    ) -> None:
+        self.sleeps: list[float] = []
+        super().__init__(
+            batch_size=batch_size,
+            max_buffered=max_buffered,
+            retry=RetryPolicy(max_retries=max_retries, base_delay=0.1),
+            sleep=self._sleep_instantly,
+        )
+        self.retryable = retryable
         self.batches: list[list[str]] = []
         self.fail_next = 0
+        self.poison: set[str] = set()
         self.permits: asyncio.Semaphore | None = None
         self.resources_closed = 0
         self.writes_after_close = 0
@@ -44,15 +65,28 @@ class FakeStorage(DataStorage):
         if self.fail_next:
             self.fail_next -= 1
             raise OSError("disk full")
+        if any(r.url in self.poison for r in records):
+            raise ValueError("cannot encode record")
         self.batches.append(urls(records))
 
     async def _close(self) -> None:
         self.resources_closed += 1
 
+    def _is_retryable(self, error: Exception) -> bool:
+        return self.retryable and isinstance(error, OSError)
+
+    async def _sleep_instantly(self, delay: float) -> None:
+        self.sleeps.append(delay)
+
 
 def test_rejects_non_positive_batch_size() -> None:
     with pytest.raises(ValueError, match="batch_size"):
         FakeStorage(batch_size=0)
+
+
+def test_rejects_max_buffered_below_batch_size() -> None:
+    with pytest.raises(ValueError, match="max_buffered"):
+        FakeStorage(batch_size=10, max_buffered=5)
 
 
 async def test_buffers_until_batch_is_full() -> None:
@@ -61,11 +95,11 @@ async def test_buffers_until_batch_is_full() -> None:
     await storage.save(record(1))
     await storage.save(record(2))
     assert storage.batches == []
-    assert storage.pending == 2
+    assert storage.buffered == 2
 
     await storage.save(record(3))
     assert storage.batches == [urls([record(1), record(2), record(3)])]
-    assert storage.pending == 0
+    assert storage.buffered == 0
 
 
 async def test_batch_size_one_writes_every_record() -> None:
@@ -84,7 +118,7 @@ async def test_flush_writes_partial_batch() -> None:
     await storage.flush()
 
     assert storage.batches == [[record(1).url]]
-    assert storage.pending == 0
+    assert storage.buffered == 0
 
 
 async def test_flush_on_empty_buffer_writes_nothing() -> None:
@@ -131,29 +165,112 @@ async def test_context_manager_closes_storage() -> None:
     assert storage.resources_closed == 1
 
 
-async def test_failed_write_keeps_batch_for_next_flush() -> None:
+async def test_retryable_failure_keeps_batch_until_another_batch_accumulates() -> None:
     storage = FakeStorage(batch_size=2)
     storage.fail_next = 1
     await storage.save(record(1))
 
-    with pytest.raises(OSError, match="disk full"):
+    with pytest.raises(StorageWriteError, match="disk full"):
         await storage.save(record(2))
-    assert storage.pending == 2
+    assert storage.buffered == 2
 
-    await storage.save(record(3))
-    assert storage.batches == [[record(1).url, record(2).url, record(3).url]]
+    await storage.save(record(3))  # no new attempt yet: the backend just failed
+    assert storage.batches == []
+
+    await storage.save(record(4))
+    assert storage.batches == [urls([record(1), record(2), record(3), record(4)])]
+    assert storage.buffered == 0
 
 
-async def test_close_releases_resources_even_if_final_flush_fails() -> None:
+async def test_close_drops_unsaved_records_and_still_releases_resources() -> None:
     storage = FakeStorage(batch_size=10)
     storage.fail_next = 1
     await storage.save(record(1))
 
-    with pytest.raises(OSError):
+    with pytest.raises(StorageWriteError):
         await storage.close()
 
     assert storage.resources_closed == 1
     assert storage.closed
+    assert storage.buffered == 0
+    assert storage.stats.dropped == 1
+
+
+async def test_retries_with_backoff_until_success() -> None:
+    storage = FakeStorage(batch_size=1, max_retries=3)
+    storage.fail_next = 2
+
+    await storage.save(record(1))
+
+    assert storage.batches == [[record(1).url]]
+    assert storage.sleeps == [0.1, 0.2]
+    assert storage.stats.retries == 2
+    assert storage.stats.errors_by_type == {"OSError": 2}
+    assert storage.stats.saved == 1
+    assert storage.stats.batches == 1
+
+
+async def test_gives_up_after_max_retries() -> None:
+    storage = FakeStorage(batch_size=1, max_retries=2)
+    storage.fail_next = 10
+
+    with pytest.raises(StorageWriteError):
+        await storage.save(record(1))
+
+    assert len(storage.sleeps) == 2
+    assert storage.stats.failed_attempts == 3
+    assert storage.stats.saved == 0
+    assert storage.buffered == 1
+
+
+async def test_permanent_error_is_not_retried_and_drops_the_record() -> None:
+    storage = FakeStorage(batch_size=1, max_retries=3)
+    storage.poison = {record(1).url}
+
+    with pytest.raises(StorageWriteError, match="dropped 1 of 1"):
+        await storage.save(record(1))
+
+    assert storage.sleeps == []
+    assert storage.buffered == 0
+    assert storage.stats.dropped == 1
+
+
+async def test_bad_record_does_not_take_down_the_whole_batch() -> None:
+    storage = FakeStorage(batch_size=3)
+    storage.poison = {record(2).url}
+    await storage.save(record(1))
+    await storage.save(record(2))
+
+    with pytest.raises(StorageWriteError, match="dropped 1 of 3"):
+        await storage.save(record(3))
+
+    assert storage.batches == [[record(1).url], [record(3).url]]
+    assert storage.stats.saved == 2
+    assert storage.stats.dropped == 1
+    assert storage.buffered == 0
+
+
+async def test_full_buffer_rejects_records_until_backend_recovers() -> None:
+    storage = FakeStorage(batch_size=2, max_buffered=4)
+    storage.fail_next = 1_000
+    await storage.save(record(1))
+    with pytest.raises(StorageWriteError):
+        await storage.save(record(2))
+    await storage.save(record(3))
+    with pytest.raises(StorageWriteError):
+        await storage.save(record(4))
+
+    with pytest.raises(StorageFullError, match="rejected https://example.com/5"):
+        await storage.save(record(5))
+    assert storage.buffered == 4
+    assert storage.stats.rejected == 1
+
+    storage.fail_next = 0
+    await storage.save(record(6))
+
+    assert storage.batches == [urls([record(n) for n in range(1, 5)])]
+    assert storage.buffered == 1
+    assert storage.stats.lost == 1
 
 
 async def test_cancelled_write_keeps_batch() -> None:
@@ -166,7 +283,7 @@ async def test_cancelled_write_keeps_batch() -> None:
     with pytest.raises(asyncio.CancelledError):
         await task
 
-    assert storage.pending == 1
+    assert storage.buffered == 1
 
 
 async def settle() -> None:
@@ -197,7 +314,7 @@ async def test_concurrent_saves_write_each_record_once_in_full_batches() -> None
         urls([record(n) for n in range(3)]),
         urls([record(n) for n in range(3, 7)]),
     ]
-    assert storage.pending == 1
+    assert storage.buffered == 1
 
 
 async def test_flush_queued_behind_failing_close_does_not_touch_released_resources() -> None:
@@ -214,11 +331,11 @@ async def test_flush_queued_behind_failing_close_does_not_touch_released_resourc
     storage.permits.release()
 
     async with asyncio.timeout(1):
-        with pytest.raises(OSError, match="disk full"):
+        with pytest.raises(StorageWriteError, match="disk full"):
             await closing
         with pytest.raises(StorageClosedError):
             await flushing
 
     assert storage.writes_after_close == 0
     assert storage.resources_closed == 1
-    assert storage.pending == 1
+    assert storage.stats.dropped == 1

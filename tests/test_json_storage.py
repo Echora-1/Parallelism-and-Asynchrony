@@ -1,3 +1,4 @@
+import errno
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -5,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from crawler.storage.base import StorageWriteError
 from crawler.storage.json_storage import JSONStorage
 from crawler.storage.record import CrawlRecord, record_from_dict
 
@@ -110,11 +112,33 @@ async def test_large_volume_keeps_every_record_in_order(tmp_path: Path) -> None:
     assert read_lines(path) == records
 
 
-async def test_write_error_propagates_and_keeps_batch(tmp_path: Path) -> None:
-    storage = JSONStorage(tmp_path, batch_size=1)  # a directory cannot be opened as a file
+async def test_permanent_os_error_is_not_retried(tmp_path: Path) -> None:
+    sleeps: list[float] = []
 
-    with pytest.raises(IsADirectoryError):
+    async def no_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    storage = JSONStorage(tmp_path, batch_size=1, sleep=no_sleep)  # a directory is not a file
+
+    with pytest.raises(StorageWriteError) as excinfo:
         await storage.save(record(1))
 
-    assert storage.pending == 1
+    assert isinstance(excinfo.value.__cause__, IsADirectoryError)
+    assert sleeps == []
+    assert storage.stats.dropped == 1
     assert storage.written == 0
+
+
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        (OSError(errno.ENOSPC, "No space left on device"), True),
+        (OSError(errno.EIO, "I/O error"), True),
+        (PermissionError(errno.EACCES, "Permission denied"), False),
+        (IsADirectoryError(errno.EISDIR, "Is a directory"), False),
+        (UnicodeEncodeError("cp1251", "🚀", 0, 1, "unencodable"), False),
+    ],
+    ids=["disk-full", "io-error", "permission", "is-directory", "unicode"],
+)
+def test_file_errors_classification(tmp_path: Path, error: Exception, retryable: bool) -> None:
+    assert JSONStorage(tmp_path / "out.jsonl")._is_retryable(error) is retryable
