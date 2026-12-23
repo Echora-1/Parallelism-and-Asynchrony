@@ -15,6 +15,12 @@ DEFAULT_RETRY = RetryPolicy(max_retries=3, base_delay=0.1, max_delay=2.0)
 DEFAULT_MAX_BUFFERED_BATCHES = 10
 
 
+def describe(error: BaseException) -> str:
+    # str(), not repr(): UnicodeEncodeError's repr embeds the whole text it failed on,
+    # which for a batch means every record in it.
+    return f"{type(error).__name__}: {error}"
+
+
 class StorageOptions(TypedDict, total=False):
     batch_size: int
     max_buffered: int | None
@@ -161,9 +167,9 @@ class DataStorage(ABC):
                 attempt += 1
                 self._stats.retries += 1
                 logger.warning(
-                    "Writing %d records failed (%r), retry %d/%d in %.2fs",
+                    "Writing %d records failed (%s), retry %d/%d in %.2fs",
                     len(batch),
-                    e,
+                    describe(e),
                     attempt,
                     self._retry.max_retries,
                     delay,
@@ -180,12 +186,14 @@ class DataStorage(ABC):
         self._buffer[:0] = batch
         self._flush_threshold = min(len(self._buffer) + self._batch_size, self._max_buffered)
         logger.error(
-            "Gave up writing %d records (%r), keeping them buffered (%d in buffer)",
+            "Gave up writing %d records (%s), keeping them buffered (%d in buffer)",
             len(batch),
-            error,
+            describe(error),
             len(self._buffer),
         )
-        raise StorageWriteError(f"failed to write {len(batch)} records: {error!r}") from error
+        raise StorageWriteError(
+            f"failed to write {len(batch)} records: {describe(error)}"
+        ) from error
 
     async def _salvage(self, batch: Sequence[CrawlRecord], error: Exception) -> None:
         # A permanent error may come from a single bad record (e.g. unencodable text):
@@ -194,7 +202,9 @@ class DataStorage(ABC):
         if len(batch) == 1:
             lost.append((batch[0], error))
         else:
-            logger.warning("Batch of %d failed (%r), writing records one by one", len(batch), error)
+            logger.warning(
+                "Batch of %d failed (%s), writing records one by one", len(batch), describe(error)
+            )
             for record in batch:
                 try:
                     await self._write_batch([record])
@@ -206,10 +216,10 @@ class DataStorage(ABC):
         self._flush_threshold = self._batch_size
         self._stats.dropped += len(lost)
         for record, reason in lost:
-            logger.error("Dropped record %s: %r", record.url, reason)
+            logger.error("Dropped record %s: %s", record.url, describe(reason))
         if lost:
             raise StorageWriteError(
-                f"dropped {len(lost)} of {len(batch)} records: {lost[0][1]!r}"
+                f"dropped {len(lost)} of {len(batch)} records: {describe(lost[0][1])}"
             ) from error
 
     @abstractmethod
