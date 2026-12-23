@@ -23,6 +23,7 @@ class DataStorage(ABC):
         self._buffer: list[CrawlRecord] = []
         self._lock = asyncio.Lock()
         self._closed = False
+        self._released = False
 
     @property
     def pending(self) -> int:
@@ -46,23 +47,32 @@ class DataStorage(ABC):
         if self._closed:
             return
         self._closed = True
-        try:
-            await self.flush()
-        finally:
-            await self._close()
+        # Hold the lock until resources are released: a flush queued behind us would
+        # otherwise retry a failed batch against an already closed file or connection.
+        async with self._lock:
+            try:
+                await self._drain(only_if_full=False)
+            finally:
+                self._released = True
+                await self._close()
 
     async def _flush(self, *, only_if_full: bool) -> None:
         async with self._lock:
-            # Savers that queued on the lock while a batch was being written must
-            # re-check: an earlier waiter may have already drained the buffer.
-            if not self._buffer or (only_if_full and len(self._buffer) < self._batch_size):
-                return
-            batch, self._buffer = self._buffer, []
-            try:
-                await self._write_batch(batch)
-            except BaseException:
-                self._buffer[:0] = batch
-                raise
+            await self._drain(only_if_full=only_if_full)
+
+    async def _drain(self, *, only_if_full: bool) -> None:
+        if self._released:
+            raise StorageClosedError("storage is closed")
+        # Savers that queued on the lock while a batch was being written must
+        # re-check: an earlier waiter may have already drained the buffer.
+        if not self._buffer or (only_if_full and len(self._buffer) < self._batch_size):
+            return
+        batch, self._buffer = self._buffer, []
+        try:
+            await self._write_batch(batch)
+        except BaseException:
+            self._buffer[:0] = batch
+            raise
 
     @abstractmethod
     async def _write_batch(self, records: Sequence[CrawlRecord]) -> None: ...
