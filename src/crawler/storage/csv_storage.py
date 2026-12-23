@@ -1,20 +1,12 @@
 import csv
 import io
-import json
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Unpack
 
 from crawler.storage.base import StorageOptions
 from crawler.storage.file_storage import FileStorage
-from crawler.storage.record import (
-    RECORD_FIELDS,
-    CrawlRecord,
-    InvalidRecordError,
-    record_to_dict,
-)
-
-NESTED_FIELDS = ("links", "metadata")
+from crawler.storage.record import RECORD_FIELDS, CrawlRecord, record_from_row, record_to_row
 
 
 class CSVStorage(FileStorage):
@@ -36,7 +28,7 @@ class CSVStorage(FileStorage):
         return self._rows([dict(zip(RECORD_FIELDS, RECORD_FIELDS, strict=True))])
 
     def _render(self, records: Sequence[CrawlRecord]) -> str:
-        return self._rows(encode_row(r) for r in records)
+        return self._rows(record_to_row(r) for r in records)
 
     def _rows(self, rows: Iterable[Mapping[str, Any]]) -> str:
         buffer = io.StringIO()
@@ -47,22 +39,6 @@ class CSVStorage(FileStorage):
         return buffer.getvalue()
 
 
-def encode_row(record: CrawlRecord) -> dict[str, Any]:
-    row = record_to_dict(record)
-    for name in NESTED_FIELDS:
-        row[name] = json.dumps(row[name], ensure_ascii=False)
-    return row
-
-
-def decode_row(row: Mapping[str, str]) -> dict[str, Any]:
-    data: dict[str, Any] = dict(row)
-    try:
-        data["title"] = row["title"] or None
-        for name in NESTED_FIELDS:
-            data[name] = json.loads(row[name])
-        data["status_code"] = int(row["status_code"])
-    except KeyError as e:
-        raise InvalidRecordError(f"missing column: {e.args[0]}") from e
-    except ValueError as e:
-        raise InvalidRecordError(f"malformed CSV row: {e}") from e
-    return data
+def record_from_csv_row(row: Mapping[str, str]) -> CrawlRecord:
+    # CSV has no NULL: a missing title was written as an empty cell.
+    return record_from_row({**row, "title": row.get("title") or None})

@@ -1,4 +1,5 @@
 import copy
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ class CrawlRecord:
 
 
 RECORD_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(CrawlRecord))
+NESTED_FIELDS: tuple[str, ...] = ("links", "metadata")
 
 
 def make_record(
@@ -97,6 +99,26 @@ def record_from_dict(data: Mapping[str, Any]) -> CrawlRecord:
         status_code=status_code,
         content_type=_typed(data, "content_type", str),
     )
+
+
+def record_to_row(record: CrawlRecord) -> dict[str, Any]:
+    row = record_to_dict(record)
+    for name in NESTED_FIELDS:
+        row[name] = json.dumps(row[name], ensure_ascii=False)
+    return row
+
+
+def record_from_row(row: Mapping[str, Any]) -> CrawlRecord:
+    data = dict(row)
+    try:
+        for name in NESTED_FIELDS:
+            data[name] = json.loads(row[name])
+        data["status_code"] = int(row["status_code"])
+    except KeyError as e:
+        raise InvalidRecordError(f"missing column: {e.args[0]}") from e
+    except (TypeError, ValueError) as e:
+        raise InvalidRecordError(f"malformed row: {e}") from e
+    return record_from_dict(data)
 
 
 def _typed[T](data: Mapping[str, Any], name: str, kind: type[T]) -> T:

@@ -11,6 +11,7 @@ requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.10",
     "aiofiles>=24.1",
+    "aiosqlite>=0.20",
     "beautifulsoup4",
     "lxml",
 ]
