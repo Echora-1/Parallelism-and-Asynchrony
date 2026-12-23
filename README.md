@@ -114,6 +114,59 @@ Deviations from the assignment:
   `crawler.error_stats.failures`.
 - `max_retries` / `backoff_base` / `backoff_cap` were replaced by `retry_strategy`.
 
+### Saving results (JSON Lines, CSV, SQLite)
+
+```bash
+python scripts/storage_demo.py                       # local blog → JSONL, CSV and SQLite
+python scripts/storage_demo.py --articles 200 --batch-size 50
+```
+
+The demo writes to `crawl_output/day6/`, shows a failing save that does not stop the crawl,
+reads the three files back and prints statistics queried from SQLite.
+
+```python
+from crawler.storage.readers import read_records
+from crawler.storage.sqlite_storage import SQLiteStorage
+
+async with AsyncCrawler(storage=SQLiteStorage("crawl.db")) as crawler:
+    await crawler.crawl(["https://example.com"])  # every processed page is saved
+
+async for record in read_records("crawl.db"):  # also .jsonl and .csv
+    print(record.url, record.status_code)
+```
+
+| Storage | Format | Notes |
+|---|---|---|
+| `JSONStorage(path)` | JSON Lines, one record per line | a killed writer loses at most the last line |
+| `CSVStorage(path, encoding=, errors=, delimiter=)` | CSV with a header row | `links` and `metadata` are JSON strings in their cells; `utf-8-sig` for Excel |
+| `SQLiteStorage(path, timeout=)` | table `pages` | upsert by `url`, one transaction per batch, indexes on `crawled_at` and `status_code` |
+
+Each saved page is a `CrawlRecord` (`crawler.storage.record`): `url`, `title`, `text`,
+`links`, `metadata`, `crawled_at` (timezone-aware, stored as ISO 8601 in UTC),
+`status_code`, `content_type`.
+
+All storages share `DataStorage` options: `batch_size` (records per write, default 100),
+`max_buffered` (default 10 batches), `retry` (a `RetryPolicy`) and `sleep`. Records are
+buffered and written in batches; `crawl()` flushes at the end and `crawler.close()` closes
+the storage. A failing write never stops the crawl:
+
+- transient errors (disk full, I/O error, database locked) are retried with backoff; if
+  retries run out, the batch stays buffered and is retried once another batch has arrived;
+- permanent errors (no permission, unencodable text) are not retried: the batch is
+  rewritten record by record, so one bad record does not take the others down;
+- when the buffer reaches `max_buffered`, new records are rejected (`StorageFullError`).
+
+Every failure is logged, and `storage.stats` counts saved, retried, dropped and rejected
+records.
+
+Deviations from the assignment:
+
+- `save()` takes a `CrawlRecord`, not a `dict`.
+- JSON is written as JSON Lines, not as an indented array: formatting happens when reading
+  (the demo prints records with `indent=2`).
+- CSV headers come from `CrawlRecord`'s fields rather than from the first record, since the
+  record schema is fixed.
+
 ## Limitations
 
 - `Crawl-delay` in robots.txt is honoured only as a whole number of seconds: fractional
@@ -130,6 +183,15 @@ Deviations from the assignment:
 - The rate limit is applied before taking a concurrency slot, so a request waiting out its
   delay does not block other domains. When all global slots are busy, requests to one domain
   can leave the slot queue closer together than the configured interval.
+- Records still buffered when the process is killed are lost (up to `batch_size - 1`, or
+  more while the backend is failing). Batches are flushed to the OS, but not `fsync`ed.
+- If a file write fails halfway and is retried, part of the batch can be duplicated in a
+  JSON Lines or CSV file. SQLite is not affected: each batch is one transaction.
+- CSV cannot tell an empty title from a missing one: both are read back as `None`.
+- `read_csv()` reads the whole file into memory, and raises the process-wide
+  `csv.field_size_limit` so that long page texts can be read.
+- Writes are serialised per storage instance; two instances writing to the same file are
+  not coordinated.
 
 ## Development
 
