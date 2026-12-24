@@ -58,8 +58,8 @@ class CircuitOpenError(CrawlerError):
 
 
 class UnsupportedContentTypeError(ParseError):
-    def __init__(self, url: str, content_type: str) -> None:
-        super().__init__(url, f"Unsupported content type {content_type!r}")
+    def __init__(self, url: str, content_type: str, *, status: int | None = None) -> None:
+        super().__init__(url, f"Unsupported content type {content_type!r}", status=status)
         self.content_type = content_type
 
 

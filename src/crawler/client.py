@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence, Set
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
+from enum import StrEnum
 from types import TracebackType
 from typing import NamedTuple, Self
 from urllib.parse import urlparse
@@ -72,12 +73,33 @@ class CrawlProgress(NamedTuple):
 type ProgressCallback = Callable[[CrawlProgress], None]
 
 
+class PageOutcome(StrEnum):
+    SUCCESS = "success"
+    FAILED = "failed"
+    BLOCKED = "blocked"
+
+
+@dataclass(frozen=True, slots=True)
+class PageEvent:
+    url: str
+    outcome: PageOutcome
+    status: int | None
+    elapsed: float
+    depth: int
+    error_type: str | None = None
+    error: str | None = None
+
+
+type PageCallback = Callable[[PageEvent], None]
+
+
 @dataclass
 class _CrawlState:
     queue: CrawlerQueue
     url_filter: URLFilter
     budget: int
     started_at: float
+    on_page: PageCallback | None = None
 
 
 class AsyncCrawler:
@@ -345,7 +367,7 @@ class AsyncCrawler:
                 resp.raise_for_status()
                 content_type = resp.content_type
                 if allowed_types is not None and content_type not in allowed_types:
-                    raise UnsupportedContentTypeError(url, content_type)
+                    raise UnsupportedContentTypeError(url, content_type, status=resp.status)
                 text = await resp.text(errors="replace")
                 final_url = str(resp.url)
                 status_code = resp.status
@@ -387,6 +409,7 @@ class AsyncCrawler:
         exclude_patterns: Iterable[str] = (),
         on_progress: ProgressCallback | None = None,
         progress_interval: float = 1.0,
+        on_page: PageCallback | None = None,
     ) -> dict[str, ParsedPage]:
         if max_pages < 1:
             raise ValueError(f"max_pages must be >= 1, got {max_pages}")
@@ -411,6 +434,7 @@ class AsyncCrawler:
             ),
             budget=max_pages,
             started_at=time.perf_counter(),
+            on_page=on_page,
         )
         report = on_progress if on_progress is not None else _log_progress
         try:
@@ -463,21 +487,53 @@ class AsyncCrawler:
 
     async def _crawl_page(self, state: _CrawlState, url: str, depth: int) -> bool:
         queue = state.queue
+        start = time.perf_counter()
+
+        def notify(
+            outcome: PageOutcome,
+            status: int | None,
+            error: BaseException | None = None,
+            reason: str | None = None,
+        ) -> None:
+            if state.on_page is None:
+                return
+            event = PageEvent(
+                url=url,
+                outcome=outcome,
+                status=status,
+                elapsed=time.perf_counter() - start,
+                depth=depth,
+                error_type=type(error).__name__ if error is not None else None,
+                error=reason,
+            )
+            # A listener is an observer: a bug in it must not kill the worker and,
+            # through the TaskGroup, the whole crawl.
+            try:
+                state.on_page(event)
+            except Exception:
+                logger.exception("on_page callback failed for %s", url)
+
         try:
             result = await self._fetch(url, allowed_types=HTML_CONTENT_TYPES)
             page = await self._parse(result, url)
         except RobotsDisallowedError:
             queue.mark_blocked(url)
+            notify(PageOutcome.BLOCKED, None)
             return False
         except CrawlerError as e:
-            queue.mark_failed(url, _failure_reason(e))
+            reason = _failure_reason(e)
+            queue.mark_failed(url, reason)
+            notify(PageOutcome.FAILED, e.status, e, reason)
             return True
         except Exception as e:
             logger.exception("Unexpected error while crawling %s", url)
-            queue.mark_failed(url, f"{type(e).__name__}: {e}")
+            reason = f"{type(e).__name__}: {e}"
+            queue.mark_failed(url, reason)
+            notify(PageOutcome.FAILED, None, e, reason)
             return True
 
         queue.mark_processed(url, page)
+        notify(PageOutcome.SUCCESS, result.status_code)
         await self._store(result, page)
 
         if depth < self._max_depth:
