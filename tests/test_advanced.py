@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 from collections.abc import Iterator
@@ -13,6 +14,7 @@ from crawler import AdvancedCrawler, CrawlerConfig
 from crawler.advanced import build_storage
 from crawler.config import StorageSettings
 from crawler.logging_setup import reset_logging
+from crawler.monitor import ProgressMonitor
 from crawler.storage.csv_storage import CSVStorage
 from crawler.storage.json_storage import JSONStorage
 from crawler.storage.readers import read_records
@@ -147,6 +149,18 @@ async def test_export_stats_and_report(server: TestServer, tmp_path: Path) -> No
     assert "Параметры запуска" in html
     assert url(server) in html  # start URL from the config
     assert "127.0.0.1" in html  # top domain
+
+
+async def test_progress_monitor_follows_the_crawl(server: TestServer) -> None:
+    stream = io.StringIO()
+    monitor = ProgressMonitor(stream, live=False)
+    async with AdvancedCrawler(make_config(server), monitor=monitor) as crawler:
+        await crawler.crawl()
+
+    last = stream.getvalue().splitlines()[-1]
+    assert "100%" in last
+    assert "6/6 стр" in last
+    assert "ошибок 1" in last
 
 
 async def test_no_start_urls_is_an_error() -> None:
