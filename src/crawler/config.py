@@ -177,11 +177,13 @@ class CrawlerConfig:
         self,
         *,
         start_urls: Sequence[str] | None = None,
+        sitemaps: Sequence[str] | None = None,
         max_pages: int | None = None,
         max_depth: int | None = None,
         output: str | Path | None = None,
         respect_robots: bool | None = None,
         rate_limit: float | None = None,
+        log_level: str | None = None,
     ) -> Self:
         crawl_changes = {
             name: value
@@ -199,6 +201,11 @@ class CrawlerConfig:
             config = replace(config, crawl=crawl)
         if start_urls is not None:
             config = replace(config, start_urls=tuple(start_urls))
+        if sitemaps is not None:
+            config = replace(config, sitemaps=tuple(sitemaps))
+        if log_level is not None:
+            log = _prefixed("logging", replace, config.logging, level=log_level)
+            config = replace(config, logging=log)
         if output is not None:
             # The format is re-inferred from the new extension: keeping the file's
             # "format: json" for "--output results.csv" would write JSON into a .csv.

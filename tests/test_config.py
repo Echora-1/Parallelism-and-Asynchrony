@@ -239,8 +239,20 @@ def test_override_output_reinfers_format_and_keeps_batch_size() -> None:
     assert config.storage.batch_size == 7
 
 
+def test_override_sitemaps_and_log_level() -> None:
+    config = CrawlerConfig.from_dict(FULL).with_overrides(
+        sitemaps=["https://other.org/sitemap.xml"], log_level="warning"
+    )
+
+    assert config.sitemaps == ("https://other.org/sitemap.xml",)
+    assert config.logging.level == "WARNING"
+    assert config.logging.file == Path("logs/crawler.log")  # rest of the section kept
+
+
 def test_overrides_are_validated() -> None:
     with pytest.raises(ConfigError, match="crawl.max_depth must be >= 0"):
         CrawlerConfig().with_overrides(max_depth=-1)
     with pytest.raises(ConfigError, match="storage.path: cannot infer"):
         CrawlerConfig().with_overrides(output="results.txt")
+    with pytest.raises(ConfigError, match="logging.level must be one of"):
+        CrawlerConfig().with_overrides(log_level="LOUD")
