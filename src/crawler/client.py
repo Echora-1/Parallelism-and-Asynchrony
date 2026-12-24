@@ -358,7 +358,7 @@ class AsyncCrawler:
         request_timeout: aiohttp.ClientTimeout | None,
     ) -> FetchResult:
         self._rate_stats.record_request(time.monotonic())
-        logger.info("Fetching %s", url)
+        logger.debug("Fetching %s", url)
         start = time.perf_counter()
         headers = {"User-Agent": self._user_agents.next()}
         timeout = request_timeout if request_timeout is not None else self._timeout
@@ -380,7 +380,7 @@ class AsyncCrawler:
             raise error from e
         else:
             elapsed = time.perf_counter() - start
-            logger.info("Fetched %s: %d chars in %.2fs", url, len(text), elapsed)
+            logger.debug("Fetched %s: %d chars in %.2fs", url, len(text), elapsed)
             return FetchResult(text, final_url, content_type, status_code)
 
     async def fetch_urls(self, urls: list[str]) -> dict[str, str]:
