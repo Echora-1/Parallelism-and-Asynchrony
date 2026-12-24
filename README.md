@@ -1,6 +1,9 @@
 # async-crawler
 
-Asynchronous web crawler built with aiohttp
+Asynchronous web crawler built with aiohttp: concurrent fetching with per-domain limits,
+robots.txt and rate limiting, retries with a circuit breaker, sitemap support, storage in
+JSON Lines / CSV / SQLite, live progress, statistics and an HTML report. It is driven by a
+YAML/JSON config file, a command-line interface or the Python API.
 
 ## Requirements
 
@@ -20,7 +23,227 @@ pip install -e ".[dev]"          # runtime + dev tools (pytest, mypy, ruff)
 
 For runtime dependencies only: `pip install -e .`
 
-## Usage
+## Quick start
+
+```bash
+# command line: crawl, save pages, write a report
+python -m crawler --urls https://books.toscrape.com --max-pages 100 --output results.jsonl \
+    --report report.html
+
+# the same driven by a config file, with flags on top
+python -m crawler --config config.yaml --max-pages 20
+
+# the day 7 demo: AdvancedCrawler.from_config("config.yaml") → crawl → report
+python scripts/day7_demo.py
+```
+
+```python
+import asyncio
+from crawler import AdvancedCrawler
+
+
+async def main():
+    crawler = AdvancedCrawler.from_config("config.yaml")
+
+    await crawler.crawl()
+
+    stats = crawler.get_stats()
+    print(f"Обработано: {stats['total_pages']} страниц")
+    print(f"Успешно: {stats['successful']}")
+    print(f"Ошибок: {stats['failed']}")
+
+    crawler.export_to_html_report("report.html")
+    await crawler.close()
+
+
+asyncio.run(main())
+```
+
+## Command line
+
+```bash
+python -m crawler --help        # or just `crawler` after `pip install -e .`
+```
+
+| Flag | Meaning |
+|---|---|
+| `--urls URL [URL ...]` | start URLs |
+| `--sitemaps URL [URL ...]` | sitemap.xml files to take start URLs from |
+| `--config FILE` | YAML or JSON config (see [Configuration](#configuration)) |
+| `--max-pages N` | stop after N pages (successful and failed; robots.txt blocks do not count) |
+| `--max-depth N` | follow links at most N levels from the start URLs |
+| `--rate-limit RPS` | requests per second, per domain |
+| `--respect-robots` / `--no-respect-robots` | obey robots.txt (Disallow and Crawl-delay) |
+| `--output FILE` | save pages; the format comes from the extension: `.json`/`.jsonl`, `.csv`, `.db`/`.sqlite` |
+| `--report FILE` | write the HTML report |
+| `--stats FILE` | write the statistics as JSON |
+| `--log-level LEVEL` | console log level: DEBUG, INFO, WARNING, ERROR, CRITICAL |
+| `--progress` / `--no-progress` | live progress bar (on by default) |
+
+Values are taken from the built-in defaults, then from `--config`, then from the flags:
+a flag that is not given never overrides the file. The summary goes to stdout; logs and
+the progress bar go to stderr, so `python -m crawler ... > summary.txt` keeps only the
+summary.
+
+Exit codes: `0` crawled, `1` not a single page succeeded, `2` invalid arguments or config,
+`130` interrupted with Ctrl+C. On Ctrl+C or an error `--report` and `--stats` are still
+written for the pages crawled so far.
+
+The assignment shows `python crawler.py ...`. The CLI is `python -m crawler` instead: a file
+named `crawler.py` in the project root would shadow the `crawler` package, and
+`from crawler import AdvancedCrawler` would import that file instead.
+
+## Configuration
+
+`config.yaml` in the project root is a complete example. Every key is optional; an
+unknown key is an error, so a typo such as `max_page:` is reported instead of ignored.
+JSON files with the same structure work too (the format is chosen by the extension:
+`.yaml`, `.yml`, `.json`). Relative paths in the file are resolved against the file's
+directory; relative paths given on the command line, against the current directory.
+
+```yaml
+start_urls: [https://books.toscrape.com/]
+sitemaps: []                 # sitemap index files and .gz are followed
+crawl:    {max_pages: 100, max_depth: 2, rate_limit: 5.0, respect_robots: true}
+filters:  {same_domain_only: true, exclude_patterns: ['\.(jpg|png|pdf)$']}
+storage:  {path: crawl_output/results.jsonl, batch_size: 50}
+logging:  {level: INFO, file: crawl_output/crawler.log}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `start_urls` | `[]` | absolute http(s) URLs to start from |
+| `sitemaps` | `[]` | sitemap.xml URLs whose pages are added to the start URLs |
+| `crawl.max_pages` | `100` | page budget |
+| `crawl.max_depth` | `2` | link depth from the start URLs |
+| `crawl.max_concurrent` | `10` | requests in flight at once |
+| `crawl.max_per_domain` | `max_concurrent` | requests in flight per domain |
+| `crawl.rate_limit` | none | requests per second |
+| `crawl.per_domain_rate` | `true` | apply `rate_limit` per domain (`false`: one global limit) |
+| `crawl.min_delay` / `crawl.jitter` | `0` / `0` | minimum pause between requests to a domain, plus a random extra |
+| `crawl.respect_robots` | `false` | obey robots.txt |
+| `crawl.max_retries` | `0` | retries of transient errors (timeouts, 5xx, 429, network) |
+| `crawl.total_timeout` / `connect_timeout` / `read_timeout` | `30` / `10` / `10` | seconds |
+| `crawl.user_agent` | `AsyncCrawler/0.1` | a string, or a list to rotate |
+| `filters.same_domain_only` | `false` | stay on the start URLs' hosts |
+| `filters.include_patterns` / `exclude_patterns` | `[]` | regular expressions matched against URLs |
+| `storage.path` | none | where to save pages; no path means pages are not saved |
+| `storage.format` | from the extension | `json`, `csv` or `sqlite` |
+| `storage.batch_size` | `100` | records per write |
+| `logging.level` | `INFO` | console level |
+| `logging.file` | none | log file, rotated by size |
+| `logging.file_level` | `DEBUG` | file level |
+| `logging.file_format` | `text` | `text`, or `json` for one JSON object per line |
+| `logging.max_bytes` / `backup_count` | `5242880` / `3` | rotation size and number of old files kept |
+
+All values are validated when the file is loaded; errors name the file and the key, e.g.
+`config.yaml: crawl.max_pages must be >= 1, got 0`.
+
+## Python API
+
+| Class / function | Module | Purpose |
+|---|---|---|
+| `AdvancedCrawler` | `crawler` | the whole crawler built from a config: `from_config(path)`, `crawl()`, `get_stats()`, `export_to_json(file)`, `export_to_html_report(file)`, `close()`, `async with` |
+| `CrawlerConfig` | `crawler` | the config: `from_file(path)`, `from_dict(data)`, `with_overrides(...)`; immutable and validated |
+| `AsyncCrawler` | `crawler.client` | the engine from days 1–6, see below |
+| `CrawlerStats` | `crawler.stats` | per-page counters fed by `crawl(on_page=stats.record)`; `to_dict()` |
+| `ReportExporter` | `crawler.report` | JSON and HTML export of a stats dict |
+| `SitemapParser` | `crawler.sitemap` | `await SitemapParser(session).fetch_sitemap(url)` → list of page URLs |
+| `ProgressMonitor` | `crawler.monitor` | progress bar; pass it as `crawl(on_progress=monitor)` |
+| `setup_logging(settings)` | `crawler.logging_setup` | console + rotating file logging |
+
+`AdvancedCrawler.from_config()` also configures logging (pass `configure_logging=False` if
+the application already did) and shows the progress bar (`show_progress=False` to hide it).
+
+### Statistics and the report
+
+`get_stats()` returns `total_pages` (= `successful` + `failed`), `successful`, `failed`,
+`blocked` (robots.txt), `success_rate`, `started_at`, `finished_at`, `duration_sec`,
+`pages_per_sec`, `avg_page_time_sec`, `status_codes` (`{"200": 95, "404": 3}`),
+`top_domains` and `errors_by_type`. Every page is counted once, by its final outcome;
+retries are not separate pages.
+
+`export_to_html_report()` writes one self-contained HTML file (no scripts, no external
+assets) with summary tiles, bar tables for status codes, domains and error types, and the
+crawl settings. It follows the system light/dark theme and is readable without colour.
+Both exports write to a temporary file and rename it, so a failed write never leaves a
+truncated report.
+
+### Sitemaps
+
+Regular sitemaps (`<urlset>`) and sitemap indexes (`<sitemapindex>`, followed recursively,
+up to 4 files at once) are supported, gzipped or not, with or without the sitemaps.org
+namespace. Each file is limited to 50 MB, also after decompression; recursion stops at depth
+3; a run returns at most 100 000 URLs; a file listed twice or in a cycle is fetched once.
+A broken file inside an index is logged and skipped; a sitemap that cannot be read at all
+is logged by `AdvancedCrawler`, and the crawl goes on with the other start URLs.
+
+### Logging and progress
+
+Logs go to the console and, if `logging.file` is set, to a rotating file with timestamps
+and the asyncio task name (`[Task-3]`), or as JSON lines. Per-request messages are DEBUG,
+so the console at INFO shows the course of the crawl, not every request.
+
+The progress bar shows the share of known work done (pages done out of
+`min(max_pages, done + queued + in progress)`), the speed over the last 5 seconds, the
+estimated time left, the pages in progress, failures and robots.txt blocks:
+
+```
+[████████████░░░░░░░░]  60% | 18/30 стр | 3.6 стр/с | осталось 0:03 | активных 12 | ошибок 0
+```
+
+On a terminal the line is redrawn in place and log messages are printed above it; when
+stderr is a file or a pipe, a plain line is printed every 5 seconds instead.
+
+## Performance
+
+`scripts/benchmark.py` crawls a generated local site (run in a separate process, ~4 KB per
+page, every response delayed by 50 ms to imitate the network) with a minimal synchronous
+crawler (`urllib` + BeautifulSoup, one page at a time) and with `AsyncCrawler`. Peak memory
+is the peak of Python allocations measured by `tracemalloc` in a separate run. Results on an
+Apple Silicon laptop, Python 3.15:
+
+| Crawler | Pages | max_concurrent | Time, s | Pages/s | Peak memory, MB | Speed-up |
+|---|---:|---:|---:|---:|---:|---:|
+| sync (urllib) | 100 | — | 5.81 | 17.2 | 0.7 | 1.0x |
+| AsyncCrawler | 100 | 20 | 0.43 | 234.3 | 1.8 | 13.6x |
+| sync (urllib) | 500 | — | 28.50 | 17.5 | 1.1 | 1.0x |
+| AsyncCrawler | 500 | 20 | 1.49 | 336.3 | 4.2 | 19.2x |
+| sync (urllib) | 1000 | — | 56.36 | 17.7 | 1.0 | 1.0x |
+| AsyncCrawler | 1000 | 20 | 2.79 | 358.2 | 6.9 | 20.2x |
+
+| 1000 pages, max_concurrent | 5 | 10 | 20 | 50 |
+|---|---:|---:|---:|---:|
+| Time, s | 11.26 | 5.75 | 2.77 | 1.22 |
+| Pages/s | 88.8 | 174.0 | 361.2 | 816.9 |
+| Share of the ceiling (max_concurrent / 50 ms) | 89% | 87% | 90% | 82% |
+
+What the numbers say:
+
+- The synchronous crawler is bound by latency: 50 ms per page gives at most 20 pages/s
+  whatever the site size. The async crawler keeps `max_concurrent` requests waiting at once,
+  so the speed scales with concurrency and stays at 82–90% of the theoretical ceiling.
+- Scaling with size is linear: 100 → 1000 pages takes 10x the pages and 6.5x the time (the
+  start of a crawl, while the frontier is still small, cannot use all slots).
+- Memory grows with the number of pages because `crawl()` returns every parsed page
+  (about 6 KB per page here); the queue and the bookkeeping are small. For very large crawls
+  save pages through `storage` and drop the returned dict.
+
+Bottleneck found and fixed: with the latency removed, profiling showed about a third of
+the CPU time in soupsieve, the CSS selector engine behind `soup.select()`, which the parser
+called ~16 times per page. Simple selectors (`a[href]`, `img`, `h1, h2, h3`, `ul, ol`,
+`:scope > li`, `meta[name=... i]`) were replaced with `find()` / `find_all()`: function
+calls per 1000 pages dropped from 5.6 M to 3.5 M and the CPU-bound crawl got ~15% faster
+(0.93 s → 0.79 s for 1000 pages at `max_concurrent=50`). Parsing runs in a thread pool
+(`asyncio.to_thread`) so it never blocks the event loop, but it still holds the GIL: past
+~50 concurrent requests on a fast network the crawler becomes CPU-bound on HTML parsing.
+
+```bash
+python scripts/benchmark.py                        # the tables above; saved to crawl_output/benchmark.md
+python scripts/benchmark.py --profile 1000 --latency 0   # cProfile of the async crawl
+```
+
+## Lower-level API (days 1–6)
 
 ```bash
 python scripts/crawl_demo.py                                      # crawl quotes.toscrape.com
@@ -193,10 +416,30 @@ Deviations from the assignment:
 - Writes are serialised per storage instance; two instances writing to the same file are
   not coordinated.
 
+### Day 7
+
+- `--output results.json` writes JSON Lines (one object per line), like every JSON storage.
+- The CLI cannot switch off a `rate_limit` set in the config file: an absent flag means
+  "keep the file's value".
+- Sitemaps are taken only from the config or `--sitemaps`; `Sitemap:` lines in robots.txt are
+  not read. Sitemap requests bypass the crawler's rate limiter and robots.txt check (a few
+  requests before the crawl starts).
+- Each branch of a sitemap index collects up to `max_urls` before the branches are merged, so
+  a huge index can hold more URLs in memory than it finally returns.
+- Not implemented from the optional list: proxies, cookies and sessions, JavaScript rendering,
+  distributed crawling.
+
+Deviations from the day 7 assignment:
+
+- The CLI is `python -m crawler` / `crawler`, not `python crawler.py` (see above).
+- `get_stats()` returns more keys than the three in the example, and pages blocked by
+  robots.txt are counted in `blocked`, not in `total_pages`.
+
 ## Development
 
 ```bash
-pytest          # tests
-mypy            # type checking
-ruff check .    # linting
+pytest                          # tests
+mypy                            # type checking
+ruff check .                    # linting
+python scripts/benchmark.py     # performance: sync vs async, 100/500/1000 pages
 ```
