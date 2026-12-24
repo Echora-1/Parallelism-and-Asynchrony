@@ -1,0 +1,39 @@
+# AdvancedCrawler configuration. Relative paths are resolved against this file's directory.
+# CLI flags (--max-pages, --output, ...) override the values below.
+
+start_urls:
+  - https://books.toscrape.com/
+sitemaps: []
+
+crawl:
+  max_pages: 100
+  max_depth: 2
+  max_concurrent: 10
+  max_per_domain: 5
+  rate_limit: 5.0          # requests per second; omit or null for no limit
+  per_domain_rate: true
+  min_delay: 0.0
+  jitter: 0.1
+  respect_robots: true
+  max_retries: 2
+  total_timeout: 30.0
+  connect_timeout: 10.0
+  read_timeout: 10.0
+  user_agent: AsyncCrawler/0.1
+
+filters:
+  same_domain_only: true
+  include_patterns: []
+  exclude_patterns:
+    - '\.(jpg|jpeg|png|gif|pdf|zip)$'
+
+storage:
+  path: crawl_output/day7/results.jsonl   # format is inferred: .jsonl/.json, .csv, .db/.sqlite
+  batch_size: 50
+
+logging:
+  level: INFO
+  file: crawl_output/day7/crawler.log
+  file_level: DEBUG
+  max_bytes: 5242880
+  backup_count: 3
