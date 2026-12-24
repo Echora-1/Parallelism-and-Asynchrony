@@ -21,7 +21,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
-from crawler.client import AsyncCrawler, RobotsDisallowedError
+from crawler.client import AsyncCrawler, PageEvent, PageOutcome, RobotsDisallowedError
 from crawler.errors import PermanentError, TransientError
 from crawler.retry import RetryStrategy
 
@@ -132,6 +132,17 @@ async def test_disallowed_url_is_blocked_and_never_requested(
     assert not crawler.failed_urls  # блокировка — не ошибка
     assert crawler.progress().blocked == 1
     assert crawler.rate_stats.blocked_count == 1
+
+
+async def test_blocked_url_is_reported_to_on_page(server: TestServer) -> None:
+    events: list[PageEvent] = []
+    async with AsyncCrawler(max_depth=5, respect_robots=True) as crawler:
+        await crawler.crawl([url(server, "/")], on_page=events.append)
+
+    blocked = [e for e in events if e.outcome is PageOutcome.BLOCKED]
+    assert [e.url for e in blocked] == [url(server, "/private/secret")]
+    assert blocked[0].status is None
+    assert blocked[0].error is None
 
 
 async def test_blocked_url_is_logged(server: TestServer, caplog: pytest.LogCaptureFixture) -> None:

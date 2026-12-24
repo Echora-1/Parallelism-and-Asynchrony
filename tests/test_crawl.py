@@ -25,10 +25,11 @@ from aiohttp.test_utils import TestServer
 from pytest_aiohttp import AiohttpServer
 
 import crawler.errors
-from crawler.client import AsyncCrawler, CrawlProgress
+from crawler.client import AsyncCrawler, CrawlProgress, PageEvent, PageOutcome
 from crawler.errors import CrawlerError
 from crawler.filters import URLFilter
 from crawler.parser import HTMLParser, ParsedPage
+from crawler.stats import CrawlerStats
 
 LINKS: dict[str, list[str]] = {
     "/": ["/a", "/b", "/data.json", "http://localhost:{port}/ext"],
@@ -327,6 +328,59 @@ async def test_progress_is_reported(server: TestServer, site: Site) -> None:
     assert final.failed == len(crawler.failed_urls)
     assert final.queued == final.in_progress == 0
     assert final.pages_per_sec > 0
+
+
+async def test_on_page_reports_every_final_outcome(server: TestServer) -> None:
+    events: list[PageEvent] = []
+    crawler = await crawl(server, same_domain_only=True, on_page=events.append)
+
+    by_path = {path: e for e in events for path in paths(server, [e.url])}
+    assert len(by_path) == len(events)  # one event per page, retries are not events
+    successes = {p for p, e in by_path.items() if e.outcome is PageOutcome.SUCCESS}
+    failures = {p for p, e in by_path.items() if e.outcome is PageOutcome.FAILED}
+    assert successes == paths(server, crawler.processed_urls)
+    assert failures == paths(server, crawler.failed_urls) == {"/missing", "/data.json"}
+
+    assert by_path["/"].status == 200
+    assert by_path["/"].depth == 0
+    assert by_path["/a/1"].depth == 2
+    assert by_path["/missing"].status == 404
+    assert by_path["/missing"].error_type == "PermanentError"
+    assert by_path["/missing"].error == "HTTP 404"
+    # not HTML is a failure, but the server did answer 200
+    assert by_path["/data.json"].status == 200
+    assert by_path["/data.json"].error_type == "UnsupportedContentTypeError"
+    assert all(e.elapsed > 0 for e in events)
+
+
+async def test_failing_on_page_does_not_stop_crawl(
+    server: TestServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(event: PageEvent) -> None:
+        raise RuntimeError("listener bug")
+
+    reference = await crawl(server, same_domain_only=True)
+    crawler = await crawl(server, same_domain_only=True, on_page=broken)
+
+    assert crawler.processed_urls.keys() == reference.processed_urls.keys()
+    assert "on_page callback failed" in caplog.text
+
+
+async def test_crawler_stats_matches_crawl(server: TestServer) -> None:
+    stats = CrawlerStats()
+    stats.start()
+    crawler = await crawl(server, on_page=stats.record)
+    stats.finish()
+
+    assert stats.successful == len(crawler.processed_urls)
+    assert stats.failed == len(crawler.failed_urls)
+    assert stats.total_pages == stats.successful + stats.failed
+    assert stats.status_codes[404] == 1
+    assert stats.status_codes[200] == stats.successful + 1  # + /data.json
+    domains = dict(stats.top_domains())
+    assert domains == {"127.0.0.1": stats.total_pages - 1, "localhost": 1}
+    assert stats.duration > 0
+    assert stats.pages_per_sec > 0
 
 
 async def test_invalid_start_urls_finish_immediately() -> None:
