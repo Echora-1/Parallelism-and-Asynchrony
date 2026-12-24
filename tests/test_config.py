@@ -170,6 +170,7 @@ def test_error_names_the_file(tmp_path: Path) -> None:
         ({"storage": {"format": "csv"}}, "storage.format is set but path is missing"),
         ({"storage": {"path": "o", "format": "xml"}}, "storage.format must be one of"),
         ({"logging": {"level": "LOUD"}}, "logging.level must be one of"),
+        ({"logging": {"file_format": "xml"}}, "logging.file_format must be one of"),
     ],
 )
 def test_invalid_values(data: dict[str, Any], message: str) -> None:
