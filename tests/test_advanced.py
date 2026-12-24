@@ -127,6 +127,20 @@ async def test_from_config_can_leave_logging_alone(tmp_path: Path) -> None:
     assert root.handlers == handlers_before
 
 
+async def test_export_stats_and_report(server: TestServer, tmp_path: Path) -> None:
+    async with AdvancedCrawler(make_config(server)) as crawler:
+        await crawler.crawl()
+
+    json_path = crawler.export_to_json(tmp_path / "stats.json")
+    html_path = crawler.export_to_html_report(tmp_path / "report.html")
+
+    assert json.loads(json_path.read_text(encoding="utf-8")) == crawler.get_stats()
+    html = html_path.read_text(encoding="utf-8")
+    assert "Параметры запуска" in html
+    assert url(server) in html  # start URL from the config
+    assert "127.0.0.1" in html  # top domain
+
+
 async def test_no_start_urls_is_an_error() -> None:
     async with AdvancedCrawler(CrawlerConfig()) as crawler:
         with pytest.raises(ValueError, match="no start URLs"):
