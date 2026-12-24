@@ -7,6 +7,7 @@ from crawler.client import AsyncCrawler, ProgressCallback
 from crawler.config import CrawlerConfig, StorageSettings
 from crawler.logging_setup import setup_logging
 from crawler.parser import ParsedPage
+from crawler.report import ReportExporter
 from crawler.retry import RetryStrategy
 from crawler.stats import CrawlerStats, StatsDict
 from crawler.storage.base import DataStorage
@@ -82,6 +83,19 @@ class AdvancedCrawler:
     def get_stats(self) -> StatsDict:
         return self._stats.to_dict()
 
+    def export_to_json(self, filename: str | Path) -> Path:
+        path = self._exporter().export_to_json(filename)
+        logger.info("Stats exported to %s", path)
+        return path
+
+    def export_to_html_report(self, filename: str | Path) -> Path:
+        path = self._exporter().export_to_html_report(filename)
+        logger.info("HTML report written to %s", path)
+        return path
+
+    def _exporter(self) -> ReportExporter:
+        return ReportExporter(self.get_stats(), settings=settings_summary(self._config))
+
     async def close(self) -> None:
         await self._crawler.close()
 
@@ -123,6 +137,25 @@ def _build_crawler(config: CrawlerConfig) -> AsyncCrawler:
         retry_strategy=RetryStrategy(max_retries=crawl.max_retries),
         storage=build_storage(config.storage),
     )
+
+
+def settings_summary(config: CrawlerConfig) -> dict[str, object]:
+    crawl, filters, storage = config.crawl, config.filters, config.storage
+    return {
+        "Стартовые URL": config.start_urls,
+        "Sitemaps": config.sitemaps,
+        "max_pages": crawl.max_pages,
+        "max_depth": crawl.max_depth,
+        "max_concurrent": crawl.max_concurrent,
+        "max_per_domain": crawl.max_per_domain,
+        "rate_limit, запр/с": crawl.rate_limit,
+        "respect_robots": crawl.respect_robots,
+        "max_retries": crawl.max_retries,
+        "same_domain_only": filters.same_domain_only,
+        "include_patterns": filters.include_patterns,
+        "exclude_patterns": filters.exclude_patterns,
+        "Хранилище": f"{storage.format}: {storage.path}" if storage.enabled else None,
+    }
 
 
 def build_storage(settings: StorageSettings) -> DataStorage | None:
