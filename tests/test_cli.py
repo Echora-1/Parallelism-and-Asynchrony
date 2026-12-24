@@ -170,7 +170,7 @@ def test_crawl_saves_pages_and_reports(
     printed = capsys.readouterr().out
     assert "Обработано: 4 страниц (успешно 3, ошибок 1" in printed
     assert f"Страницы: {out} (json)" in printed
-    assert f"Отчёт: {report}" in printed
+    assert f"Отчёт: {report.resolve().as_uri()}" in printed
 
 
 def test_max_depth_and_max_pages_flags(site: str, tmp_path: Path) -> None:
@@ -181,6 +181,28 @@ def test_max_depth_and_max_pages_flags(site: str, tmp_path: Path) -> None:
 
     run("--urls", site, "--max-pages", "2", "--stats", str(stats_file))
     assert json.loads(stats_file.read_text(encoding="utf-8"))["total_pages"] == 2
+
+
+def test_open_shows_report_in_browser(
+    site: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened: list[str] = []
+    monkeypatch.setattr("webbrowser.open", opened.append)
+    report = tmp_path / "отчёт с пробелом.html"
+
+    run("--urls", site, "--max-pages", "1", "--report", str(report), "--open")
+
+    assert opened == [report.resolve().as_uri()]
+    assert opened[0].startswith("file:///")
+    assert " " not in opened[0]
+
+
+def test_open_without_report_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        run("--urls", "https://a.com/", "--open")
+
+    assert exc.value.code == EXIT_USAGE
+    assert "--open needs --report" in capsys.readouterr().err
 
 
 def test_nothing_crawled_exits_with_1(site: str) -> None:

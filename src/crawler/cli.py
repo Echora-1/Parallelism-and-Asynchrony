@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import logging
 import sys
+import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -63,6 +64,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="куда сохранять страницы: .json/.jsonl, .csv или .db/.sqlite",
     )
     output.add_argument("--report", type=Path, metavar="FILE", help="HTML-отчёт со статистикой")
+    output.add_argument(
+        "--open", action="store_true", help="открыть HTML-отчёт в браузере после обхода"
+    )
     output.add_argument("--stats", type=Path, metavar="FILE", help="статистика в JSON")
     output.add_argument(
         "--log-level", choices=LOG_LEVELS, type=str.upper, help="уровень логов в консоли"
@@ -99,6 +103,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(e))
     if not config.start_urls and not config.sitemaps:
         parser.error("no start URLs: pass --urls or --sitemaps, or set them in --config")
+    if args.open and not args.report:
+        parser.error("--open needs --report FILE")
 
     setup_logging(config.logging)
     try:
@@ -108,6 +114,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_INTERRUPTED
 
     print(_summary(stats, config, args))
+    if args.open:
+        webbrowser.open(file_link(args.report))
     return EXIT_OK if stats["successful"] else EXIT_NOTHING_CRAWLED
 
 
@@ -138,7 +146,13 @@ def _summary(stats: StatsDict, config: CrawlerConfig, args: argparse.Namespace) 
     if args.stats:
         lines.append(f"Статистика: {args.stats}")
     if args.report:
-        lines.append(f"Отчёт: {args.report}")
+        lines.append(f"Отчёт: {file_link(args.report)}")
     if config.logging.file is not None:
         lines.append(f"Лог: {config.logging.file}")
     return "\n".join(lines)
+
+
+def file_link(path: Path) -> str:
+    # A file:// URL, unlike a bare path, is turned into a clickable link by
+    # terminals (iTerm2, VS Code; Terminal.app via right-click → Open URL).
+    return path.resolve().as_uri()
