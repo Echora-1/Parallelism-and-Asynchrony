@@ -17,6 +17,9 @@ dependencies = [
     "pyyaml>=6.0",
 ]
 
+[project.scripts]
+crawler = "crawler.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "ruff>=0.8",
