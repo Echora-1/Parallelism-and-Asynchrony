@@ -35,5 +35,6 @@ logging:
   level: INFO
   file: crawl_output/day7/crawler.log
   file_level: DEBUG
+  file_format: text        # text | json (one JSON object per line)
   max_bytes: 5242880
   backup_count: 3

@@ -12,6 +12,7 @@ from crawler.urls import normalize_url
 from crawler.user_agents import DEFAULT_USER_AGENT, UserAgentProvider
 
 type StorageFormat = Literal["json", "csv", "sqlite"]
+type LogFormat = Literal["text", "json"]
 
 STORAGE_FORMATS: tuple[StorageFormat, ...] = ("json", "csv", "sqlite")
 SUFFIX_FORMATS: Mapping[str, StorageFormat] = {
@@ -23,6 +24,7 @@ SUFFIX_FORMATS: Mapping[str, StorageFormat] = {
     ".sqlite3": "sqlite",
 }
 LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+LOG_FORMATS: tuple[LogFormat, ...] = ("text", "json")
 CONFIG_SUFFIXES = (".yaml", ".yml", ".json")
 
 
@@ -112,12 +114,15 @@ class LoggingSettings:
     level: str = "INFO"
     file: Path | None = None
     file_level: str = "DEBUG"
+    file_format: LogFormat = "text"
     max_bytes: int = 5 * 1024 * 1024
     backup_count: int = 3
 
     def __post_init__(self) -> None:
         _set(self, "level", _log_level("level", self.level))
         _set(self, "file_level", _log_level("file_level", self.file_level))
+        if self.file_format not in LOG_FORMATS:
+            raise ConfigError(f"file_format must be one of {LOG_FORMATS}, got {self.file_format!r}")
         _set(self, "file", _optional_path("file", self.file))
         _set(self, "max_bytes", _int("max_bytes", self.max_bytes, minimum=1))
         _set(self, "backup_count", _int("backup_count", self.backup_count, minimum=0))
