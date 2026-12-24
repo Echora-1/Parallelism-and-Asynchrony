@@ -31,12 +31,11 @@ from crawler.storage.base import DataStorage, StorageError
 from crawler.storage.record import make_record
 from crawler.timeouts import TimeoutEscalator
 from crawler.url_queue import CrawlerQueue
-from crawler.user_agents import UserAgentProvider
+from crawler.user_agents import DEFAULT_USER_AGENT, UserAgentProvider
 
 logger = logging.getLogger(__name__)
 
 HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
-DEFAULT_USER_AGENT = "AsyncCrawler/0.1"
 RATE_WINDOW_SEC = 10.0
 
 # How many workers per global slot. A worker waiting on a busy domain cannot use

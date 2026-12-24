@@ -1,6 +1,8 @@
 import itertools
 from collections.abc import Sequence
 
+DEFAULT_USER_AGENT = "AsyncCrawler/0.1"
+
 
 class UserAgentProvider:
     def __init__(self, agents: str | Sequence[str]) -> None:
