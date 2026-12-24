@@ -1,7 +1,10 @@
+import asyncio
 import logging
 from pathlib import Path
 from types import TracebackType
 from typing import Self
+
+import aiohttp
 
 from crawler.client import AsyncCrawler, ProgressCallback
 from crawler.config import CrawlerConfig, StorageSettings
@@ -9,6 +12,7 @@ from crawler.logging_setup import setup_logging
 from crawler.parser import ParsedPage
 from crawler.report import ReportExporter
 from crawler.retry import RetryStrategy
+from crawler.sitemap import SitemapError, SitemapParser
 from crawler.stats import CrawlerStats, StatsDict
 from crawler.storage.base import DataStorage
 from crawler.storage.csv_storage import CSVStorage
@@ -111,12 +115,37 @@ class AdvancedCrawler:
         await self.close()
 
     async def _collect_start_urls(self) -> list[str]:
+        urls = list(self._config.start_urls)
         if self._config.sitemaps:
-            logger.warning(
-                "Sitemaps are not supported yet, ignoring %d sitemap URL(s)",
-                len(self._config.sitemaps),
+            urls += await self._fetch_sitemaps()
+        return list(dict.fromkeys(urls))
+
+    async def _fetch_sitemaps(self) -> list[str]:
+        crawl = self._config.crawl
+        timeout = aiohttp.ClientTimeout(
+            total=crawl.total_timeout, connect=crawl.connect_timeout, sock_read=crawl.read_timeout
+        )
+        agent = crawl.user_agent if isinstance(crawl.user_agent, str) else crawl.user_agent[0]
+        # A short-lived session of its own: sitemaps are read once, before the crawl,
+        # and AsyncCrawler's session is an internal detail of the crawler.
+        async with aiohttp.ClientSession(timeout=timeout, headers={"User-Agent": agent}) as session:
+            parser = SitemapParser(session)
+            results = await asyncio.gather(
+                *(_read_sitemap(parser, url) for url in self._config.sitemaps)
             )
-        return list(dict.fromkeys(self._config.start_urls))
+        urls = [url for found in results for url in found]
+        logger.info("Collected %d URL(s) from %d sitemap(s)", len(urls), len(self._config.sitemaps))
+        return urls
+
+
+async def _read_sitemap(parser: SitemapParser, url: str) -> list[str]:
+    # A broken sitemap is a reason to crawl with fewer start URLs, not to abort:
+    # start_urls and the other sitemaps are still worth crawling.
+    try:
+        return await parser.fetch_sitemap(url)
+    except SitemapError as e:
+        logger.warning("Could not read sitemap: %s", e)
+        return []
 
 
 def _build_crawler(config: CrawlerConfig) -> AsyncCrawler:

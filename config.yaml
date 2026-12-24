@@ -3,7 +3,7 @@
 
 start_urls:
   - https://books.toscrape.com/
-sitemaps: []
+sitemaps: []              # e.g. [https://example.com/sitemap.xml]; index files and .gz are followed
 
 crawl:
   max_pages: 100
