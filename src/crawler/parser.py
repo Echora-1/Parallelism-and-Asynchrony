@@ -72,6 +72,10 @@ def _attr(tag: Tag, name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _equals_ignoring_case(wanted: str) -> Callable[[str | None], bool]:
+    return lambda value: value is not None and value.lower() == wanted
+
+
 def _clean(text: str) -> str:
     return " ".join(text.split())
 
@@ -132,7 +136,7 @@ class HTMLParser:
         base_host = urlparse(base_url).hostname
 
         links: dict[str, None] = {}
-        for tag in soup.select("a[href]"):
+        for tag in soup.find_all("a", href=True):
             href = _attr(tag, "href")
             if href is None:
                 continue
@@ -160,20 +164,20 @@ class HTMLParser:
     def extract_metadata(self, soup: BeautifulSoup) -> PageMetadata:
         title = soup.title.get_text(strip=True) if soup.title else ""
         if not title:
-            title = self._meta_content(soup, 'meta[property="og:title"]') or ""
+            title = self._meta_content(soup, property="og:title") or ""
 
-        keywords = self._meta_content(soup, 'meta[name="keywords" i]') or ""
+        keywords = self._meta_content(soup, name="keywords") or ""
 
         return PageMetadata(
             title=_clean(title) or None,
-            description=self._meta_content(soup, 'meta[name="description" i]'),
+            description=self._meta_content(soup, name="description"),
             keywords=[kw.strip() for kw in keywords.split(",") if kw.strip()],
         )
 
     def extract_images(self, soup: BeautifulSoup, base_url: str) -> list[ImageInfo]:
         base_url = self._resolve_base(soup, base_url)
         images: list[ImageInfo] = []
-        for tag in soup.select("img"):
+        for tag in soup.find_all("img"):
             raw = _attr(tag, "src") or _attr(tag, "data-src")
             src = normalize_url(raw, base_url) if raw else None
             if src is None:
@@ -183,7 +187,7 @@ class HTMLParser:
 
     def extract_headings(self, soup: BeautifulSoup) -> list[Heading]:
         headings: list[Heading] = []
-        for tag in soup.select("h1, h2, h3"):
+        for tag in soup.find_all(["h1", "h2", "h3"]):
             text = _clean(tag.get_text(" ", strip=True))
             if text:
                 headings.append(Heading(level=int(tag.name[1]), text=text))
@@ -191,11 +195,11 @@ class HTMLParser:
 
     def extract_tables(self, soup: BeautifulSoup) -> list[TableData]:
         tables: list[TableData] = []
-        for table in soup.select("table"):
+        for table in soup.find_all("table"):
             rows: list[list[str]] = []
             headers: list[str] = []
             for tr in table.select(_TABLE_ROWS):
-                cells = tr.select(":scope > th, :scope > td")
+                cells = tr.find_all(["th", "td"], recursive=False)
                 values = [_clean(cell.get_text(" ", strip=True)) for cell in cells]
                 if not any(values):
                     continue
@@ -209,8 +213,9 @@ class HTMLParser:
 
     def extract_lists(self, soup: BeautifulSoup) -> list[ListData]:
         lists: list[ListData] = []
-        for lst in soup.select("ul, ol"):
-            items = [_clean(li.get_text(" ", strip=True)) for li in lst.select(":scope > li")]
+        for lst in soup.find_all(["ul", "ol"]):
+            children = lst.find_all("li", recursive=False)
+            items = [_clean(li.get_text(" ", strip=True)) for li in children]
             items = [item for item in items if item]
             if items:
                 lists.append(ListData(ordered=lst.name == "ol", items=items))
@@ -218,16 +223,22 @@ class HTMLParser:
 
     @staticmethod
     def _resolve_base(soup: BeautifulSoup, page_url: str) -> str:
-        tag = soup.select_one("base[href]")
+        tag = soup.find("base", href=True)
         href = _attr(tag, "href") if tag is not None else None
         if href is None:
             return page_url
         return normalize_url(href, page_url) or page_url
 
     @staticmethod
-    def _meta_content(soup: BeautifulSoup, selector: str) -> str | None:
-        tag = soup.select_one(selector)
-        content = _attr(tag, "content") if tag is not None else None
+    def _meta_content(soup: BeautifulSoup, **attrs: str) -> str | None:
+        # The attribute value is compared case-insensitively, as the CSS selector
+        # meta[name="keywords" i] did: pages write name="Keywords" too.
+        wanted = {key: value.lower() for key, value in attrs.items()}
+        tag = soup.find(
+            "meta",
+            attrs={key: _equals_ignoring_case(value) for key, value in wanted.items()},
+        )
+        content = _attr(tag, "content") if isinstance(tag, Tag) else None
         if content is None:
             return None
         return _clean(content) or None
