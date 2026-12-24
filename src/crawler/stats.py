@@ -2,12 +2,33 @@ import time
 from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import TypedDict
 from urllib.parse import urlparse
 
 from crawler.client import PageEvent, PageOutcome
 
 DEFAULT_TOP_DOMAINS = 10
+
+
+class DomainCount(TypedDict):
+    domain: str
+    pages: int
+
+
+class StatsDict(TypedDict):
+    total_pages: int
+    successful: int
+    failed: int
+    blocked: int
+    success_rate: float
+    started_at: str | None
+    finished_at: str | None
+    duration_sec: float
+    pages_per_sec: float
+    avg_page_time_sec: float
+    status_codes: dict[str, int]
+    top_domains: list[DomainCount]
+    errors_by_type: dict[str, int]
 
 
 class CrawlerStats:
@@ -123,7 +144,7 @@ class CrawlerStats:
             raise ValueError(f"n must be >= 1, got {n}")
         return self._domains.most_common(n)
 
-    def to_dict(self, top_domains: int = DEFAULT_TOP_DOMAINS) -> dict[str, Any]:
+    def to_dict(self, top_domains: int = DEFAULT_TOP_DOMAINS) -> StatsDict:
         return {
             "total_pages": self.total_pages,
             "successful": self.successful,

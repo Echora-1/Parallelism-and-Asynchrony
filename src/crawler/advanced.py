@@ -1,0 +1,139 @@
+import logging
+from pathlib import Path
+from types import TracebackType
+from typing import Self
+
+from crawler.client import AsyncCrawler, ProgressCallback
+from crawler.config import CrawlerConfig, StorageSettings
+from crawler.logging_setup import setup_logging
+from crawler.parser import ParsedPage
+from crawler.retry import RetryStrategy
+from crawler.stats import CrawlerStats, StatsDict
+from crawler.storage.base import DataStorage
+from crawler.storage.csv_storage import CSVStorage
+from crawler.storage.json_storage import JSONStorage
+from crawler.storage.sqlite_storage import SQLiteStorage
+
+logger = logging.getLogger(__name__)
+
+
+class AdvancedCrawler:
+    def __init__(
+        self,
+        config: CrawlerConfig,
+        *,
+        on_progress: ProgressCallback | None = None,
+    ) -> None:
+        self._config = config
+        self._on_progress = on_progress
+        self._stats = CrawlerStats()
+        self._crawler = _build_crawler(config)
+
+    @classmethod
+    def from_config(cls, path: str | Path, *, configure_logging: bool = True) -> Self:
+        config = CrawlerConfig.from_file(path)
+        # Logging is process-wide and normally the entry point's job. from_config is
+        # that entry point for scripts like the day 7 demo, which call nothing else;
+        # setup_logging is idempotent, so a caller that already configured it is safe.
+        if configure_logging:
+            setup_logging(config.logging)
+        logger.info("Loaded config from %s", path)
+        return cls(config)
+
+    @property
+    def config(self) -> CrawlerConfig:
+        return self._config
+
+    @property
+    def stats(self) -> CrawlerStats:
+        return self._stats
+
+    @property
+    def crawler(self) -> AsyncCrawler:
+        return self._crawler
+
+    async def crawl(self) -> dict[str, ParsedPage]:
+        start_urls = await self._collect_start_urls()
+        if not start_urls:
+            raise ValueError("no start URLs: set start_urls in the config or pass --urls")
+
+        crawl, filters = self._config.crawl, self._config.filters
+        logger.info(
+            "Starting crawl: %d start URL(s), max_pages=%d, max_depth=%d",
+            len(start_urls),
+            crawl.max_pages,
+            crawl.max_depth,
+        )
+        self._stats.start()
+        try:
+            return await self._crawler.crawl(
+                start_urls,
+                max_pages=crawl.max_pages,
+                same_domain_only=filters.same_domain_only,
+                include_patterns=filters.include_patterns,
+                exclude_patterns=filters.exclude_patterns,
+                on_progress=self._on_progress,
+                on_page=self._stats.record,
+            )
+        finally:
+            # Also on failure or cancellation (Ctrl+C): partial stats are still worth reporting.
+            self._stats.finish()
+
+    def get_stats(self) -> StatsDict:
+        return self._stats.to_dict()
+
+    async def close(self) -> None:
+        await self._crawler.close()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.close()
+
+    async def _collect_start_urls(self) -> list[str]:
+        if self._config.sitemaps:
+            logger.warning(
+                "Sitemaps are not supported yet, ignoring %d sitemap URL(s)",
+                len(self._config.sitemaps),
+            )
+        return list(dict.fromkeys(self._config.start_urls))
+
+
+def _build_crawler(config: CrawlerConfig) -> AsyncCrawler:
+    crawl = config.crawl
+    return AsyncCrawler(
+        max_concurrent=crawl.max_concurrent,
+        max_depth=crawl.max_depth,
+        max_per_domain=crawl.max_per_domain,
+        total_timeout=crawl.total_timeout,
+        connect_timeout=crawl.connect_timeout,
+        read_timeout=crawl.read_timeout,
+        requests_per_second=crawl.rate_limit,
+        per_domain_rate=crawl.per_domain_rate,
+        min_delay=crawl.min_delay,
+        jitter=crawl.jitter,
+        respect_robots=crawl.respect_robots,
+        user_agent=crawl.user_agent,
+        retry_strategy=RetryStrategy(max_retries=crawl.max_retries),
+        storage=build_storage(config.storage),
+    )
+
+
+def build_storage(settings: StorageSettings) -> DataStorage | None:
+    if settings.path is None:
+        return None
+    match settings.format:
+        case "json":
+            return JSONStorage(settings.path, batch_size=settings.batch_size)
+        case "csv":
+            return CSVStorage(settings.path, batch_size=settings.batch_size)
+        case "sqlite":
+            return SQLiteStorage(settings.path, batch_size=settings.batch_size)
+        case None:
+            raise AssertionError("StorageSettings infers format whenever path is set")
