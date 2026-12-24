@@ -1,9 +1,9 @@
 """Демо дня 6: сохранение результатов в JSON Lines, CSV и SQLite.
 
 Примеры:
-    python scripts/storage_demo.py                     # 30 статей, вывод в crawl_output/day6
+    python scripts/storage_demo.py                     # 30 статей, вывод в crawl_output/storage
     python scripts/storage_demo.py --articles 200 --batch-size 50
-    python scripts/storage_demo.py --output-dir /tmp/day6
+    python scripts/storage_demo.py --output-dir /tmp/storage_demo
 
 Поднимает локальный блог и проходит четыре шага:
 
@@ -46,7 +46,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--articles", type=int, default=30, help="сколько статей в блоге")
     p.add_argument("--batch-size", type=int, default=10, help="размер батча хранилищ")
     p.add_argument(
-        "--output-dir", type=Path, default=Path("crawl_output/day6"), help="куда писать файлы"
+        "--output-dir", type=Path, default=Path("crawl_output/storage"), help="куда писать файлы"
     )
     return p.parse_args()
 

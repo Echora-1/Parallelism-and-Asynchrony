@@ -28,12 +28,12 @@ filters:
     - '\.(jpg|jpeg|png|gif|pdf|zip)$'
 
 storage:
-  path: crawl_output/day7/results.jsonl   # format is inferred: .jsonl/.json, .csv, .db/.sqlite
+  path: crawl_output/advanced_crawler/results.jsonl   # format is inferred: .jsonl/.json, .csv, .db/.sqlite
   batch_size: 50
 
 logging:
   level: INFO
-  file: crawl_output/day7/crawler.log
+  file: crawl_output/advanced_crawler/crawler.log
   file_level: DEBUG
   file_format: text        # text | json (one JSON object per line)
   max_bytes: 5242880

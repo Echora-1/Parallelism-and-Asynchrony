@@ -41,7 +41,7 @@ class AdvancedCrawler:
     ) -> Self:
         config = CrawlerConfig.from_file(path)
         # Logging is process-wide and normally the entry point's job. from_config is
-        # that entry point for scripts like the day 7 demo, which call nothing else;
+        # that entry point for scripts like advanced_crawler_demo.py, which call nothing else;
         # setup_logging is idempotent, so a caller that already configured it is safe.
         if configure_logging:
             setup_logging(config.logging)

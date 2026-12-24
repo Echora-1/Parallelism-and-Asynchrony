@@ -33,8 +33,8 @@ python -m crawler --urls https://books.toscrape.com --max-pages 100 --output res
 # the same driven by a config file, with flags on top
 python -m crawler --config config.yaml --max-pages 20
 
-# the day 7 demo: AdvancedCrawler.from_config("config.yaml") → crawl → report
-python scripts/day7_demo.py
+# the AdvancedCrawler demo: AdvancedCrawler.from_config("config.yaml") → crawl → report
+python scripts/advanced_crawler_demo.py
 ```
 
 ```python
@@ -76,6 +76,7 @@ python -m crawler --help        # or just `crawler` after `pip install -e .`
 | `--respect-robots` / `--no-respect-robots` | obey robots.txt (Disallow and Crawl-delay) |
 | `--output FILE` | save pages; the format comes from the extension: `.json`/`.jsonl`, `.csv`, `.db`/`.sqlite` |
 | `--report FILE` | write the HTML report |
+| `--open` | open the report in the browser when the crawl ends (needs `--report`) |
 | `--stats FILE` | write the statistics as JSON |
 | `--log-level LEVEL` | console log level: DEBUG, INFO, WARNING, ERROR, CRITICAL |
 | `--progress` / `--no-progress` | live progress bar (on by default) |
@@ -84,6 +85,9 @@ Values are taken from the built-in defaults, then from `--config`, then from the
 a flag that is not given never overrides the file. The summary goes to stdout; logs and
 the progress bar go to stderr, so `python -m crawler ... > summary.txt` keeps only the
 summary.
+
+The summary prints the report as a `file://` URL, which terminals turn into a link
+(Cmd+click in iTerm2 and the VS Code terminal; in Terminal.app right-click → Open URL). `--open` opens it directly.
 
 Exit codes: `0` crawled, `1` not a single page succeeded, `2` invalid arguments or config,
 `130` interrupted with Ctrl+C. On Ctrl+C or an error `--report` and `--stats` are still
@@ -145,7 +149,7 @@ All values are validated when the file is loaded; errors name the file and the k
 |---|---|---|
 | `AdvancedCrawler` | `crawler` | the whole crawler built from a config: `from_config(path)`, `crawl()`, `get_stats()`, `export_to_json(file)`, `export_to_html_report(file)`, `close()`, `async with` |
 | `CrawlerConfig` | `crawler` | the config: `from_file(path)`, `from_dict(data)`, `with_overrides(...)`; immutable and validated |
-| `AsyncCrawler` | `crawler.client` | the engine from days 1–6, see below |
+| `AsyncCrawler` | `crawler.client` | the crawl engine underneath, see below |
 | `CrawlerStats` | `crawler.stats` | per-page counters fed by `crawl(on_page=stats.record)`; `to_dict()` |
 | `ReportExporter` | `crawler.report` | JSON and HTML export of a stats dict |
 | `SitemapParser` | `crawler.sitemap` | `await SitemapParser(session).fetch_sitemap(url)` → list of page URLs |
@@ -243,7 +247,7 @@ python scripts/benchmark.py                        # the tables above; saved to 
 python scripts/benchmark.py --profile 1000 --latency 0   # cProfile of the async crawl
 ```
 
-## Lower-level API (days 1–6)
+## Lower-level API: AsyncCrawler
 
 ```bash
 python scripts/crawl_demo.py                                      # crawl quotes.toscrape.com
@@ -344,7 +348,7 @@ python scripts/storage_demo.py                       # local blog → JSONL, CSV
 python scripts/storage_demo.py --articles 200 --batch-size 50
 ```
 
-The demo writes to `crawl_output/day6/`, shows a failing save that does not stop the crawl,
+The demo writes to `crawl_output/storage/`, shows a failing save that does not stop the crawl,
 reads the three files back and prints statistics queried from SQLite.
 
 ```python
@@ -416,7 +420,7 @@ Deviations from the assignment:
 - Writes are serialised per storage instance; two instances writing to the same file are
   not coordinated.
 
-### Day 7
+### AdvancedCrawler, CLI and reports
 
 - `--output results.json` writes JSON Lines (one object per line), like every JSON storage.
 - The CLI cannot switch off a `rate_limit` set in the config file: an absent flag means
