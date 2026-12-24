@@ -37,8 +37,16 @@ async def server(aiohttp_server: AiohttpServer) -> TestServer:
             content_type="text/html",
         )
 
+    async def sitemap(request: web.Request) -> web.Response:
+        locs = "".join(f"<url><loc>{request.url.with_path(p)}</loc></url>" for p in ("/a", "/a/1"))
+        return web.Response(
+            text=f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{locs}</urlset>',
+            content_type="application/xml",
+        )
+
     app = web.Application()
     app.add_routes([web.get(path, page) for path in LINKS])
+    app.add_routes([web.get("/sitemap.xml", sitemap)])
     return await aiohttp_server(app)
 
 
@@ -155,16 +163,46 @@ async def test_duplicate_start_urls_are_crawled_once(server: TestServer) -> None
     assert crawler.get_stats()["successful"] == 5
 
 
-async def test_sitemaps_are_ignored_with_warning(
+async def test_sitemap_urls_are_crawled(server: TestServer) -> None:
+    config = CrawlerConfig.from_dict(
+        {"sitemaps": [url(server, "/sitemap.xml")], "crawl": {"max_depth": 0}}
+    )
+    async with AdvancedCrawler(config) as crawler:
+        pages = await crawler.crawl()
+
+    assert set(pages) == {url(server, "/a"), url(server, "/a/1")}
+
+
+async def test_sitemap_and_start_urls_are_merged(server: TestServer) -> None:
+    config = CrawlerConfig.from_dict(
+        {
+            "start_urls": [url(server, "/a")],
+            "sitemaps": [url(server, "/sitemap.xml")],
+            "crawl": {"max_depth": 0},
+        }
+    )
+    async with AdvancedCrawler(config) as crawler:
+        pages = await crawler.crawl()
+
+    assert set(pages) == {url(server, "/a"), url(server, "/a/1")}
+    assert crawler.get_stats()["total_pages"] == 2  # /a is in both, crawled once
+
+
+async def test_broken_sitemap_does_not_stop_crawl(
     server: TestServer, caplog: pytest.LogCaptureFixture
 ) -> None:
     config = CrawlerConfig.from_dict(
-        {"start_urls": [url(server)], "sitemaps": [url(server, "/sitemap.xml")]}
+        {
+            "start_urls": [url(server, "/b")],
+            "sitemaps": [url(server, "/missing-sitemap.xml"), url(server, "/sitemap.xml")],
+            "crawl": {"max_depth": 0},
+        }
     )
     async with AdvancedCrawler(config) as crawler:
-        await crawler.crawl()
+        pages = await crawler.crawl()
 
-    assert "Sitemaps are not supported yet" in caplog.text
+    assert set(pages) == {url(server, "/b"), url(server, "/a"), url(server, "/a/1")}
+    assert "Could not read sitemap" in caplog.text
 
 
 async def test_stats_are_finished_when_crawl_fails(
