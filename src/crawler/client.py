@@ -413,6 +413,10 @@ class AsyncCrawler:
     ) -> dict[str, ParsedPage]:
         if max_pages < 1:
             raise ValueError(f"max_pages must be >= 1, got {max_pages}")
+        # Without this check the error surfaces per page, in _fetch: every start URL
+        # would be recorded as a failure and the crawl would "succeed" with no pages.
+        if self._closed:
+            raise RuntimeError("AsyncCrawler is closed")
         if self._crawl is not None:
             raise RuntimeError("crawl() is already running on this AsyncCrawler")
 

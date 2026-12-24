@@ -383,6 +383,15 @@ async def test_crawler_stats_matches_crawl(server: TestServer) -> None:
     assert stats.pages_per_sec > 0
 
 
+async def test_crawl_after_close_raises(server: TestServer) -> None:
+    crawler = AsyncCrawler()
+    await crawler.close()
+
+    with pytest.raises(RuntimeError, match="closed"):
+        await crawler.crawl([url(server, "/")])
+    assert crawler.failed_urls == {}
+
+
 async def test_invalid_start_urls_finish_immediately() -> None:
     async with AsyncCrawler() as crawler:
         results = await asyncio.wait_for(crawler.crawl(["mailto:x@y.z", "/relative"]), 1)
