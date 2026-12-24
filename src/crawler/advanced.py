@@ -6,9 +6,10 @@ from typing import Self
 
 import aiohttp
 
-from crawler.client import AsyncCrawler, ProgressCallback
+from crawler.client import AsyncCrawler
 from crawler.config import CrawlerConfig, StorageSettings
 from crawler.logging_setup import setup_logging
+from crawler.monitor import ProgressMonitor
 from crawler.parser import ParsedPage
 from crawler.report import ReportExporter
 from crawler.retry import RetryStrategy
@@ -27,15 +28,17 @@ class AdvancedCrawler:
         self,
         config: CrawlerConfig,
         *,
-        on_progress: ProgressCallback | None = None,
+        monitor: ProgressMonitor | None = None,
     ) -> None:
         self._config = config
-        self._on_progress = on_progress
+        self._monitor = monitor
         self._stats = CrawlerStats()
         self._crawler = _build_crawler(config)
 
     @classmethod
-    def from_config(cls, path: str | Path, *, configure_logging: bool = True) -> Self:
+    def from_config(
+        cls, path: str | Path, *, configure_logging: bool = True, show_progress: bool = True
+    ) -> Self:
         config = CrawlerConfig.from_file(path)
         # Logging is process-wide and normally the entry point's job. from_config is
         # that entry point for scripts like the day 7 demo, which call nothing else;
@@ -43,7 +46,7 @@ class AdvancedCrawler:
         if configure_logging:
             setup_logging(config.logging)
         logger.info("Loaded config from %s", path)
-        return cls(config)
+        return cls(config, monitor=ProgressMonitor() if show_progress else None)
 
     @property
     def config(self) -> CrawlerConfig:
@@ -70,6 +73,8 @@ class AdvancedCrawler:
             crawl.max_depth,
         )
         self._stats.start()
+        if self._monitor is not None:
+            self._monitor.start(total=crawl.max_pages)
         try:
             return await self._crawler.crawl(
                 start_urls,
@@ -77,12 +82,14 @@ class AdvancedCrawler:
                 same_domain_only=filters.same_domain_only,
                 include_patterns=filters.include_patterns,
                 exclude_patterns=filters.exclude_patterns,
-                on_progress=self._on_progress,
+                on_progress=self._monitor,
                 on_page=self._stats.record,
             )
         finally:
             # Also on failure or cancellation (Ctrl+C): partial stats are still worth reporting.
             self._stats.finish()
+            if self._monitor is not None:
+                self._monitor.finish()
 
     def get_stats(self) -> StatsDict:
         return self._stats.to_dict()
