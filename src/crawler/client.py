@@ -536,7 +536,6 @@ class AsyncCrawler:
             notify(PageOutcome.FAILED, None, e, reason)
             return True
 
-        queue.mark_processed(url, page)
         notify(PageOutcome.SUCCESS, result.status_code)
         await self._store(result, page)
 
@@ -544,6 +543,9 @@ class AsyncCrawler:
             for link in page["links"]:
                 if state.url_filter(link):
                     queue.add_url(link, depth=depth + 1)
+        # Finish the URL only after its links are queued: idle workers end the crawl as
+        # soon as the queue is empty with nothing in progress, and _store() may suspend.
+        queue.mark_processed(url, page)
         return True
 
     async def _store(self, result: FetchResult, page: ParsedPage) -> None:
