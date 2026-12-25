@@ -1,6 +1,6 @@
 import copy
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from typing import Any
@@ -99,6 +99,48 @@ def record_from_dict(data: Mapping[str, Any]) -> CrawlRecord:
         status_code=status_code,
         content_type=_typed(data, "content_type", str),
     )
+
+
+def record_from_input(data: Mapping[str, Any]) -> CrawlRecord:
+    unknown = [repr(key) for key in data if key not in RECORD_FIELDS]
+    if unknown:
+        raise InvalidRecordError(f"unknown fields: {', '.join(unknown)}")
+
+    # Bring the lenient input to the stored format, so that record_from_dict
+    # stays the single place where field types are checked.
+    normalized = dict(data)
+    normalized.setdefault("title", None)
+
+    links = normalized.get("links", ())
+    if isinstance(links, str | bytes) or not isinstance(links, Sequence):
+        raise InvalidRecordError(f"links must be a sequence of strings, got {type(links).__name__}")
+    normalized["links"] = list(links)
+
+    metadata = normalized.get("metadata", {})
+    if not isinstance(metadata, Mapping):
+        raise InvalidRecordError(f"metadata must be a mapping, got {type(metadata).__name__}")
+    normalized["metadata"] = dict(metadata)
+
+    crawled_at = normalized.get("crawled_at")
+    if "crawled_at" not in normalized:
+        crawled_at = datetime.now(UTC)
+    if isinstance(crawled_at, datetime):
+        crawled_at = crawled_at.isoformat()
+    elif not isinstance(crawled_at, str):
+        raise InvalidRecordError(
+            f"crawled_at must be datetime or ISO 8601 str, got {type(crawled_at).__name__}"
+        )
+    normalized["crawled_at"] = crawled_at
+
+    return record_from_dict(normalized)
+
+
+def to_record(value: CrawlRecord | Mapping[str, Any]) -> CrawlRecord:
+    if isinstance(value, CrawlRecord):
+        return value
+    if isinstance(value, Mapping):
+        return record_from_input(value)
+    raise TypeError(f"expected CrawlRecord or a mapping, got {type(value).__name__}")
 
 
 def record_to_row(record: CrawlRecord) -> dict[str, Any]:

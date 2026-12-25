@@ -1,18 +1,20 @@
 import asyncio
 import logging
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from types import TracebackType
-from typing import Self, TypedDict
+from typing import Any, Self, TypedDict
 
 from crawler.retry import RetryPolicy, Sleep
-from crawler.storage.record import CrawlRecord
+from crawler.storage.record import CrawlRecord, to_record
 from crawler.storage.save_stats import SaveStats
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_RETRY = RetryPolicy(max_retries=3, base_delay=0.1, max_delay=2.0)
 DEFAULT_MAX_BUFFERED_BATCHES = 10
+
+type RecordInput = CrawlRecord | Mapping[str, Any]
 
 
 def describe(error: BaseException) -> str:
@@ -82,12 +84,15 @@ class DataStorage(ABC):
     def stats(self) -> SaveStats:
         return self._stats
 
-    async def save(self, record: CrawlRecord) -> None:
+    async def save(self, record: RecordInput) -> None:
         if self._closed:
             raise StorageClosedError("storage is closed")
+        # Validate before buffering: a bad record must fail here, for its caller,
+        # not later in a flush where it would take other records down with it.
+        accepted = to_record(record)
         if len(self._buffer) >= self._max_buffered:
-            await self._make_room(record)
-        self._buffer.append(record)
+            await self._make_room(accepted)
+        self._buffer.append(accepted)
         if len(self._buffer) >= self._flush_threshold:
             await self._flush(only_if_full=True)
 
@@ -114,6 +119,9 @@ class DataStorage(ABC):
     def _is_retryable(self, error: Exception) -> bool:
         return False
 
+    def _describe(self, record: CrawlRecord) -> str:
+        return record.url
+
     async def _make_room(self, record: CrawlRecord) -> None:
         # A full buffer means the backend kept failing: give it one more chance
         # before rejecting, otherwise a recovered backend would never be drained.
@@ -124,9 +132,9 @@ class DataStorage(ABC):
             cause = e
         if len(self._buffer) >= self._max_buffered:
             self._stats.rejected += 1
-            logger.warning("Storage buffer is full, rejected %s", record.url)
+            logger.warning("Storage buffer is full, rejected %s", self._describe(record))
             raise StorageFullError(
-                f"{self._max_buffered} records buffered, rejected {record.url}"
+                f"{self._max_buffered} records buffered, rejected {self._describe(record)}"
             ) from cause
 
     async def _flush(self, *, only_if_full: bool) -> None:
@@ -216,7 +224,7 @@ class DataStorage(ABC):
         self._flush_threshold = self._batch_size
         self._stats.dropped += len(lost)
         for record, reason in lost:
-            logger.error("Dropped record %s: %s", record.url, describe(reason))
+            logger.error("Dropped record %s: %s", self._describe(record), describe(reason))
         if lost:
             raise StorageWriteError(
                 f"dropped {len(lost)} of {len(batch)} records: {describe(lost[0][1])}"
