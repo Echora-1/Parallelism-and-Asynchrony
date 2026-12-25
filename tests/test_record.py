@@ -1,6 +1,7 @@
 import json
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -12,9 +13,11 @@ from crawler.storage.record import (
     InvalidRecordError,
     make_record,
     record_from_dict,
+    record_from_input,
     record_from_row,
     record_to_dict,
     record_to_row,
+    to_record,
 )
 
 URL = "https://example.com/a"
@@ -217,3 +220,103 @@ def test_record_from_row_rejects_null_nested_field() -> None:
 
     with pytest.raises(InvalidRecordError, match="malformed row"):
         record_from_row(row)
+
+
+def minimal_input(**overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "url": URL,
+        "text": "body",
+        "status_code": 200,
+        "content_type": "text/html",
+    }
+    data.update(overrides)
+    return data
+
+
+def test_from_input_accepts_a_full_record_dict() -> None:
+    record = make()
+    data = {name: getattr(record, name) for name in RECORD_FIELDS}
+
+    assert record_from_input(data) == record
+
+
+def test_from_input_fills_optional_fields() -> None:
+    before = datetime.now(UTC)
+    record = record_from_input(minimal_input())
+
+    assert record.title is None
+    assert record.links == ()
+    assert record.metadata == {}
+    assert before <= record.crawled_at <= datetime.now(UTC)
+
+
+@pytest.mark.parametrize(
+    "crawled_at",
+    [
+        MOMENT,
+        MOMENT.astimezone(timezone(timedelta(hours=3))),
+        "2026-12-23T10:00:00+00:00",
+        "2026-12-23T13:00:00+03:00",
+    ],
+)
+def test_from_input_accepts_datetime_or_iso_string(crawled_at: Any) -> None:
+    assert record_from_input(minimal_input(crawled_at=crawled_at)).crawled_at == MOMENT
+
+
+def test_from_input_accepts_any_sequence_of_links_and_any_mapping_of_metadata() -> None:
+    record = record_from_input(
+        minimal_input(links=("https://example.com/b",), metadata=MappingProxyType({"k": "v"}))
+    )
+
+    assert record.links == ("https://example.com/b",)
+    assert record.metadata == {"k": "v"}
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"tittle": "typo"}, "unknown fields: 'tittle'"),
+        ({"links": "https://example.com/b"}, "links must be a sequence"),
+        ({"links": ["ok", 42]}, "only strings"),
+        ({"metadata": ["k"]}, "metadata must be a mapping"),
+        ({"crawled_at": 1766484000}, "crawled_at must be datetime or ISO 8601 str"),
+        ({"crawled_at": datetime(2026, 12, 23, 10, 0)}, "timezone-aware"),
+        ({"crawled_at": None}, "crawled_at must be datetime"),
+        ({"status_code": 999}, "status_code out of range"),
+    ],
+)
+def test_from_input_rejects_invalid_values(overrides: dict[str, Any], message: str) -> None:
+    with pytest.raises(InvalidRecordError, match=message):
+        record_from_input(minimal_input(**overrides))
+
+
+def test_from_input_reports_missing_required_fields() -> None:
+    data = minimal_input()
+    del data["url"]
+
+    with pytest.raises(InvalidRecordError, match="missing fields: url"):
+        record_from_input(data)
+
+
+def test_from_input_is_isolated_from_later_changes() -> None:
+    links = ["https://example.com/b"]
+    metadata: dict[str, Any] = {"keywords": ["a"]}
+    record = record_from_input(minimal_input(links=links, metadata=metadata))
+
+    links.append("https://example.com/late")
+    metadata["keywords"].append("late")
+
+    assert record.links == ("https://example.com/b",)
+    assert record.metadata == {"keywords": ["a"]}
+
+
+def test_to_record_passes_records_through_and_converts_mappings() -> None:
+    record = make()
+
+    assert to_record(record) is record
+    assert to_record(minimal_input()).url == URL
+
+
+def test_to_record_rejects_other_types() -> None:
+    with pytest.raises(TypeError, match="expected CrawlRecord or a mapping, got int"):
+        to_record(42)  # type: ignore[arg-type]

@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
@@ -11,7 +12,7 @@ from crawler.storage.base import (
     StorageFullError,
     StorageWriteError,
 )
-from crawler.storage.record import CrawlRecord
+from crawler.storage.record import CrawlRecord, InvalidRecordError
 
 MOMENT = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
 
@@ -51,6 +52,7 @@ class FakeStorage(DataStorage):
         )
         self.retryable = retryable
         self.batches: list[list[str]] = []
+        self.received: list[CrawlRecord] = []
         self.fail_next = 0
         self.poison: set[str] = set()
         self.permits: asyncio.Semaphore | None = None
@@ -68,6 +70,7 @@ class FakeStorage(DataStorage):
         if any(r.url in self.poison for r in records):
             raise ValueError("cannot encode record")
         self.batches.append(urls(records))
+        self.received.extend(records)
 
     async def _close(self) -> None:
         self.resources_closed += 1
@@ -339,3 +342,56 @@ async def test_flush_queued_behind_failing_close_does_not_touch_released_resourc
     assert storage.writes_after_close == 0
     assert storage.resources_closed == 1
     assert storage.stats.dropped == 1
+
+
+def as_dict(n: int) -> dict[str, Any]:
+    return {
+        "url": f"https://example.com/{n}",
+        "text": "",
+        "status_code": 200,
+        "content_type": "text/html",
+        "crawled_at": MOMENT,
+    }
+
+
+async def test_save_accepts_a_dict_and_writes_it_as_a_record() -> None:
+    storage = FakeStorage(batch_size=1)
+
+    await storage.save(as_dict(1))
+
+    assert storage.received == [record(1)]
+    assert storage.stats.saved == 1
+
+
+async def test_dicts_and_records_mix_in_one_batch() -> None:
+    storage = FakeStorage(batch_size=2)
+
+    await storage.save(record(1))
+    await storage.save(as_dict(2))
+
+    assert storage.batches == [["https://example.com/1", "https://example.com/2"]]
+
+
+async def test_invalid_dict_is_rejected_by_save_without_touching_the_buffer() -> None:
+    storage = FakeStorage(batch_size=2)
+    await storage.save(record(1))
+    bad = as_dict(2)
+    del bad["url"]
+
+    with pytest.raises(InvalidRecordError, match="missing fields: url"):
+        await storage.save(bad)
+
+    assert storage.buffered == 1
+    assert storage.stats.dropped == 0
+    assert storage.stats.rejected == 0
+    await storage.save(record(3))
+    assert storage.batches == [["https://example.com/1", "https://example.com/3"]]
+
+
+async def test_save_rejects_unsupported_types() -> None:
+    storage = FakeStorage()
+
+    with pytest.raises(TypeError, match="got int"):
+        await storage.save(42)  # type: ignore[arg-type]
+
+    assert storage.buffered == 0

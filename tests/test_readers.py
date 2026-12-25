@@ -12,7 +12,7 @@ from crawler.storage.base import DataStorage
 from crawler.storage.csv_storage import CSVStorage
 from crawler.storage.json_storage import JSONStorage
 from crawler.storage.readers import read_csv, read_json, read_records, read_sqlite
-from crawler.storage.record import CrawlRecord
+from crawler.storage.record import RECORD_FIELDS, CrawlRecord
 from crawler.storage.sqlite_storage import SQLiteStorage
 
 START = datetime(2026, 12, 23, 10, 0, tzinfo=UTC)
@@ -51,6 +51,17 @@ async def test_round_trip_through_every_storage(tmp_path: Path, name: str) -> No
     path = tmp_path / name
     storages = {".jsonl": JSONStorage, ".csv": CSVStorage, ".db": SQLiteStorage}
     await write(storages[path.suffix](path, batch_size=2), RECORDS)
+
+    assert await collect(read_records(path)) == RECORDS
+
+
+@pytest.mark.parametrize("name", ["out.jsonl", "out.csv", "out.db"])
+async def test_dicts_saved_to_every_storage_read_back_as_records(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    storages = {".jsonl": JSONStorage, ".csv": CSVStorage, ".db": SQLiteStorage}
+    async with storages[path.suffix](path, batch_size=2) as storage:
+        for r in RECORDS:
+            await storage.save({field: getattr(r, field) for field in RECORD_FIELDS})
 
     assert await collect(read_records(path)) == RECORDS
 
