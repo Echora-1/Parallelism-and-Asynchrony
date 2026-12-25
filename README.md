@@ -372,6 +372,12 @@ Each saved page is a `CrawlRecord` (`crawler.storage.record`): `url`, `title`, `
 `links`, `metadata`, `crawled_at` (timezone-aware, stored as ISO 8601 in UTC),
 `status_code`, `content_type`.
 
+`save()` takes a `CrawlRecord` or a `dict` with the same fields. A dict is validated and
+converted on the way in: `title`, `links`, `metadata` and `crawled_at` may be omitted
+(`None`, empty, empty, now), `crawled_at` may be a `datetime` or an ISO 8601 string, and
+unknown keys are refused. An invalid dict raises `InvalidRecordError` from `save()` itself
+and never reaches the buffer, so it cannot affect other records.
+
 All storages share `DataStorage` options: `batch_size` (records per write, default 100),
 `max_buffered` (default 10 batches), `retry` (a `RetryPolicy`) and `sleep`. Records are
 buffered and written in batches; `crawl()` flushes at the end and `crawler.close()` closes
@@ -388,7 +394,6 @@ records.
 
 Deviations from the assignment:
 
-- `save()` takes a `CrawlRecord`, not a `dict`.
 - JSON is written as JSON Lines, not as an indented array: formatting happens when reading
   (the demo prints records with `indent=2`).
 - CSV headers come from `CrawlRecord`'s fields rather than from the first record, since the
