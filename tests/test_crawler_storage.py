@@ -6,6 +6,7 @@
 /partial   отвечает 203: в записи должен оказаться реальный код ответа
 """
 
+import asyncio
 import json
 import sqlite3
 from collections.abc import Sequence
@@ -163,6 +164,42 @@ async def test_unexpected_exception_in_save_is_logged_not_raised(
 
     assert {path_of(server, u) for u in pages} == HTML_PAGES
     assert "Unexpected error while saving" in caplog.text
+
+
+CHAIN = [f"/c{n}" for n in range(5)]
+
+
+def make_chain_app() -> web.Application:
+    async def page(request: web.Request) -> web.Response:
+        i = CHAIN.index(request.path)
+        link = f'<a href="{CHAIN[i + 1]}">next</a>' if i + 1 < len(CHAIN) else ""
+        return web.Response(text=f"<html><body>{link}</body></html>", content_type="text/html")
+
+    app = web.Application()
+    app.add_routes([web.get(path, page) for path in CHAIN])
+    return app
+
+
+class YieldingStorage(RecordingStorage):
+    async def _write_batch(self, records: Sequence[CrawlRecord]) -> None:
+        await asyncio.sleep(0)  # a real backend gives control away while it writes
+        await super()._write_batch(records)
+
+
+async def test_write_in_progress_does_not_end_the_crawl_early(
+    aiohttp_server: AiohttpServer,
+) -> None:
+    # Every page has a single link and the queue is empty while it is being saved:
+    # idle workers must keep waiting for its links instead of deciding the crawl is over.
+    # The budget is below the number of workers, so workers that quit early take it with them.
+    chain = await aiohttp_server(make_chain_app())
+    storage = YieldingStorage(batch_size=1)
+
+    async with AsyncCrawler(storage=storage, max_depth=len(CHAIN)) as crawler:
+        pages = await crawler.crawl([url(chain, CHAIN[0])], max_pages=10)
+
+    assert sorted(path_of(chain, u) for u in pages) == CHAIN
+    assert len(storage.records) == len(CHAIN)
 
 
 async def test_json_storage_end_to_end(server: TestServer, tmp_path: Path) -> None:
